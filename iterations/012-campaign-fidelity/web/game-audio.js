@@ -212,3 +212,23 @@ export class AudioRecovery {
     if (this.timer !== null) { this.host.clearTimer(this.timer); this.timer = null; }
   }
 }
+
+// Sound id of the RACE click: FE_LaunchRace plays fesfx.bnk id 0x14 + rand % 5, the revving engines
+// [VA 0x4d5730 tail, FUN_004aadb0 0x4aadb0; bank slot = sound id, docs/re/frontend.md].
+export const LAUNCH_SOUND_BASE = 0x14;
+export const LAUNCH_SOUND_COUNT = 5;
+export function launchSoundId(rand) {
+  return LAUNCH_SOUND_BASE + (Math.floor(rand) % LAUNCH_SOUND_COUNT);
+}
+
+// Wait before the race starts so the launch rev finishes first (A323): the buffer's real length at its
+// playback rate (detune in cents), in ms, no padding. 0 when nothing was played.
+// Promise that resolves after waitMs (immediately when 0 or invalid): the hold until the launch rev ends.
+export function holdFor(waitMs, setTimer = setTimeout) {
+  return waitMs > 0 ? new Promise(resolve => setTimer(resolve, waitMs)) : Promise.resolve();
+}
+
+export function launchWaitMs(frames, rate, detuneCents = 0) {
+  if (!(frames > 0) || !(rate > 0)) return 0;
+  return Math.ceil((frames / rate) / 2 ** (detuneCents / 1200) * 1000);
+}

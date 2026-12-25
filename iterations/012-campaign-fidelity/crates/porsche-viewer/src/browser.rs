@@ -1415,6 +1415,38 @@ impl EngineAudio {
     }
 }
 
+/// Front-end sound effects (`fesfx.bnk`, launch sounds of RACE; `crate::fe_sfx`).
+#[wasm_bindgen]
+pub struct FeSfx {
+    slots: Vec<crate::engine_audio::SlotPcm>,
+}
+
+#[wasm_bindgen]
+impl FeSfx {
+    pub fn load(bank: Vec<u8>) -> Result<FeSfx, JsValue> {
+        let slots = crate::fe_sfx::load_launch_slots(&bank).map_err(|e| JsValue::from_str(&e))?;
+        Ok(FeSfx { slots })
+    }
+    pub fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+    pub fn slot_id(&self, index: usize) -> u32 {
+        self.slots[index].id as u32
+    }
+    pub fn slot_sample_rate(&self, index: usize) -> u32 {
+        self.slots[index].sample_rate
+    }
+    pub fn slot_channels(&self, index: usize) -> u32 {
+        self.slots[index].channels.len() as u32
+    }
+    pub fn slot_detune_cents(&self, index: usize) -> i32 {
+        self.slots[index].detune_cents
+    }
+    pub fn slot_pcm(&self, index: usize, channel: usize) -> Vec<f32> {
+        self.slots[index].channels[channel].clone()
+    }
+}
+
 /// Original tyre squeal and surface rumble: decoded `SND_coll.bnk` slots plus `TyreSounds`
 /// stepped at 32 Hz (`docs/re/audio.md`, "Tyre and surface sounds"). Commands as in
 /// `EngineAudio::update`, with the fade ticks of a Stop in the pan field.

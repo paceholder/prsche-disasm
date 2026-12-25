@@ -9,6 +9,7 @@ mod mirror;
 mod shader_check;
 mod env_map;
 pub mod engine_audio;
+pub mod fe_sfx;
 pub mod tyre_audio;
 pub mod game_audio;
 pub mod fe_room;

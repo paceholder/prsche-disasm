@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  announcerStep, countdownDigit, countdownStep, parseFeAudio, parseVivToc, RaceEvents, ScreenMusic,
+  announcerStep, countdownDigit, launchSoundId, launchWaitMs, holdFor, countdownStep, parseFeAudio, parseVivToc, RaceEvents, ScreenMusic,
   screenMusicPattern, START_SECS, VolumeRamp,
 } from "./game-audio.js";
 
@@ -178,4 +178,23 @@ test("audio recovery: first start (never ran) does not owe a restart", () => {
   r.gesture();
   assert.equal(e.ctx.state, "running");
   assert.equal(e.restarts, 0);
+});
+
+test("RACE click plays fesfx id 0x14 + rand % 5", () => {
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 12].map(launchSoundId), [0x14, 0x15, 0x16, 0x17, 0x18, 0x14, 0x16]);
+});
+
+test("launch wait is the sample length at its playback rate (A323)", () => {
+  assert.equal(launchWaitMs(22050, 22050, 0), 1000);
+  assert.equal(launchWaitMs(22050, 22050, 1200), 500);
+  assert.equal(launchWaitMs(0, 22050, 0), 0);
+  assert.equal(launchWaitMs(100, 0, 0), 0);
+});
+
+test("holdFor resolves after the wait and at once for 0", async () => {
+  const calls = [];
+  await holdFor(750, (fn, ms) => { calls.push(ms); fn(); });
+  assert.deepEqual(calls, [750]);
+  await holdFor(0, () => assert.fail("no timer for 0"));
+  await holdFor(undefined, () => assert.fail("no timer"));
 });

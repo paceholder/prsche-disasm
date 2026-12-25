@@ -1,7 +1,7 @@
-import init, { create_viewer, EngineAudio, TyreAudio, MusicTrack, MusicDirector, RaceAnnouncer, engine_bank_for_sim, shell_profile_new, shell_profile_buy_356, shell_apply_event_result, shell_get_first_evolution_event, shell_get_first_factory_event, shell_get_dealership_catalog, parse_car_catalogue_json, shell_get_used_cars, shell_get_parts_catalog, shell_get_tournament_cups, shell_buy_car, shell_sell_car, shell_buy_part, shell_repair_car, shell_get_factory_missions, shell_complete_factory_mission, fe_parse_layout, fe_decode_fsh, fe_parse_font, fe_parse_strings, fe_track_catalog_json, fe_event_infos_json, fe_quick_race_cars_json, fe_pick_opponents_json } from "./package/viewer_impl.js";
+import init, { create_viewer, EngineAudio, TyreAudio, FeSfx, MusicTrack, MusicDirector, RaceAnnouncer, engine_bank_for_sim, shell_profile_new, shell_profile_buy_356, shell_apply_event_result, shell_get_first_evolution_event, shell_get_first_factory_event, shell_get_dealership_catalog, parse_car_catalogue_json, shell_get_used_cars, shell_get_parts_catalog, shell_get_tournament_cups, shell_buy_car, shell_sell_car, shell_buy_part, shell_repair_car, shell_get_factory_missions, shell_complete_factory_mission, fe_parse_layout, fe_decode_fsh, fe_parse_font, fe_parse_strings, fe_track_catalog_json, fe_event_infos_json, fe_quick_race_cars_json, fe_pick_opponents_json } from "./package/viewer_impl.js";
 import { ServerSource, FilesSource } from "./game-source.js";
 import { showLanding } from "./landing.js";
-import { AudioRecovery } from "./game-audio.js";
+import { AudioRecovery, launchSoundId, launchWaitMs, holdFor } from "./game-audio.js";
 import { TouchControls, mergeAxis } from "./touch-controls.js";
 import { missingRequired } from "./landing-core.js";
 import { runCompatCheck } from "./compat-ui.js";
@@ -2799,7 +2799,8 @@ let raceCarColours = null;
 // reverse / mirror / difficulty / traffic: Track1.Direction, Game.Difficutly, Track1.Traffic
 // (docs/re/frontend.md "Race start parameters"). Traffic cars are not raced yet (A100).
 async function launchQuickRace({ car, track, laps, opponents, manualBox = false, damage = true, fromDialog = false,
-  reverse = false, mirror = false, difficulty = 1, traffic = 0, colour = null, circuit = null }) {
+  reverse = false, mirror = false, difficulty = 1, traffic = 0, colour = null, circuit = null,
+  holdUntil = null }) {
   quickRaceStartBtn.disabled = true;
   quickRaceCancelBtn.disabled = true;
   quickRaceStatus.textContent = 'Загрузка заезда…';
@@ -2826,6 +2827,9 @@ async function launchQuickRace({ car, track, laps, opponents, manualBox = false,
     viewer.set_linear_track?.(!(circuit ?? await trackIsCircuit(track)));
     viewer.configure_quick_race(laps, opponents);
     lastRaceStart = { reverse, mirror, difficulty, traffic, opponents };
+    // The race scene only steps (clock, countdown, engine sound) in drive mode, and the loading screen
+    // stays until then: hold here until the launch rev has ended (A323). Already resolved if loading was slower.
+    if (holdUntil) await holdUntil;
     if (!viewer.is_drive_mode()) viewer.toggle_camera_mode();
     quickRaceModal.hidden = true;
     setMenuVisible(false);
@@ -3974,16 +3978,71 @@ async function buildFrontEndSetup(strings) {
     : null;
 }
 
+// Front-end click sounds of fesfx.bnk (bank slot = sound id). Only the RACE launch sound (ids
+// 0x14..0x18, revving engines) is played; the other front-end sounds are not (A322).
+// Experimental feature only: read from the decompile (0x4d5730, 0x4aadb0), not recorded.
+let feSfx = null;
+let feSfxTried = false;
+// Returns the wait in ms until the sample has ended (0 when nothing is played).
+async function playLaunchSound() {
+  if (!viewer?.experimental_original_port_enabled?.() || !soundManager.enabled) return 0;
+  try {
+    soundManager.init();
+    const ctx = soundManager.ctx;
+    if (!ctx) return 0;
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    if (!feSfx && !feSfxTried) {
+      feSfxTried = true;
+      const bank = await readGameFile("GameData/Sounds/fesfx.bnk");
+      const sfx = FeSfx.load(bank.data);
+      const slots = new Map();
+      for (let i = 0; i < sfx.slot_count(); i++) {
+        const ch = [];
+        for (let c = 0; c < sfx.slot_channels(i); c++) ch.push(sfx.slot_pcm(i, c));
+        slots.set(sfx.slot_id(i), { rate: sfx.slot_sample_rate(i), detune: sfx.slot_detune_cents(i), ch });
+      }
+      sfx.free();
+      feSfx = slots;
+    }
+    const s = feSfx?.get(launchSoundId(Math.floor(Math.random() * 5)));
+    if (!s?.ch.length) return 0;
+    const buf = ctx.createBuffer(s.ch.length, s.ch[0].length, s.rate);
+    s.ch.forEach((pcm, c) => buf.copyToChannel(pcm, c));
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = 2 ** (s.detune / 1200);
+    src.connect(ctx.destination);
+    src.start();
+    // A suspended (blocked) context never plays: do not wait for it.
+    return ctx.state === "running" ? launchWaitMs(s.ch[0].length, s.rate, s.detune) : 0;
+  } catch (error) {
+    console.warn("Launch sound unavailable:", error);
+    return 0;
+  }
+}
+
+// The race is shown once the launch rev has ended and the load is done (A323); further PLAYGAME clicks are ignored meanwhile.
+let launchPending = false;
 async function frontEndPlayGame() {
+  if (launchPending) return;
   const p = frontEndSetup?.raceParams();
   if (!p?.car || !p.track) {
+    playLaunchSound();
     setStatus("Quick Race: no installed car or track");
     return;
   }
-  // Direction, mirror, difficulty and 0..7 opponents are raced; traffic and the opponent car
-  // mode are chosen but not raced yet (A100).
-  const start = raceStart(p);
-  await launchQuickRace(start);
+  launchPending = true;
+  try {
+    // The rev starts at the click and runs over the loading screen; the race is shown when both the
+    // load and the rev have finished (A323).
+    const holdUntil = playLaunchSound().then(holdFor);
+    // Direction, mirror, difficulty and 0..7 opponents are raced; traffic and the opponent car
+    // mode are chosen but not raced yet (A100).
+    const start = raceStart(p);
+    await launchQuickRace({ ...start, holdUntil });
+  } finally {
+    launchPending = false;
+  }
 }
 
 // Click on the garage car [VA 0x4c0eb0]: the zone (roof, doors, hood, trunk) follows the yaw of
