@@ -33,6 +33,7 @@ pub mod original_wheel_loop;
 pub mod original_wheel_state;
 pub mod powertrain;
 pub mod rigid_body;
+pub mod sched_rate;
 pub mod suspension;
 pub mod tire;
 pub mod vehicle;

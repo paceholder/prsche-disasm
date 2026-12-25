@@ -20,6 +20,7 @@ use super::original_track_objects::{ObjectCar, body_contact};
 use super::original_vehicle::car::Axes;
 use super::original_vehicle::ground::GroundHit;
 use super::original_vehicle::step::{mat_mul, rot_x, rot_y, rot_z, transpose};
+use super::sched_rate::{rate_query, ROW_GROUND};
 
 /// A real car within this octagonal XZ distance wakes a sleeping object
 /// [VA 0x4a0f80].
@@ -314,6 +315,7 @@ impl SmackBody {
                 field_3a0: 1.0,
                 ground_right_490: r.axes[0],
                 ground_forward_4a8: r.axes[2],
+                reset_493dd0: false,
                 ..ObjectCar::default()
             },
             hull: r.hull.clone(),
@@ -441,6 +443,18 @@ impl SmackBody {
     /// query `0x4998c0` (32 Hz; only for a hit object that is awake).
     /// `ground`: the support plane under the centre.
     pub fn ground_tick(&mut self, ground: Option<GroundHit>, globals: &mut PairGlobals) {
+        self.ground_tick_at(ground, globals, 32, 1);
+    }
+
+    /// [`Self::ground_tick`] with the rate of `Sched_RateQuery` 0x414b10: the ground rise is
+    /// scaled by `steps_per_second`, gravity by `steps_per_call`.
+    pub fn ground_tick_at(
+        &mut self,
+        ground: Option<GroundHit>,
+        globals: &mut PairGlobals,
+        steps_per_second: i32,
+        steps_per_call: i32,
+    ) {
         if self.asleep || !self.car.pair.active_7c {
             return;
         }
@@ -496,12 +510,16 @@ impl SmackBody {
         let height = (((low[3] + low[2] + low[1] + low[0]) * 0.25 + low[0]) * 0.5).min(1000.0);
         self.car.pair.field_424 = height;
         self.car.field_428 = height;
-        let rate = (ground_y - self.ground_prev) * 32.0;
+        let rate = (ground_y - self.ground_prev) * steps_per_second as f32;
         self.ground_prev = ground_y;
         let up = dot_ext(axes[1], n) as f32;
         self.car.field_3a0 = up;
         let p = &mut self.car.pair;
-        let gravity = if height > 0.005 { 0.30625_f32 } else { 0.0 };
+        let gravity = if height > 0.005 {
+            steps_per_call as f32 * 0.30625_f32
+        } else {
+            0.0
+        };
         let vy = (p.velocity_33c[1] as f64 - gravity as f64) as f32;
         p.velocity_33c[1] = vy;
         let (ax, az) = (p.velocity_33c[0].abs(), p.velocity_33c[2].abs());
@@ -536,6 +554,15 @@ impl SmackBody {
         self.update_world_points();
         let _ = add;
     }
+}
+
+/// `+0x78` of an object car (0x417190): the smallest [`octagon_distance`] to a racer, at most
+/// 1000.
+pub fn nearest_racer_distance(pos: [f32; 3], racers: &[[f32; 3]]) -> f32 {
+    racers
+        .iter()
+        .map(|r| octagon_distance(pos, *r))
+        .fold(1000.0_f32, f32::min)
 }
 
 /// Octagonal XZ distance `max + 0.25 min` of `0x4a0f80`.
@@ -673,6 +700,34 @@ mod tests {
         assert!(low > -0.2 && low < 0.3, "lowest point {low}");
         assert!(b.car.pair.velocity_33c.iter().all(|v| v.abs() < 0.5));
     }
+
+    #[test]
+    fn far_objects_tick_the_ground_less_often() {
+        assert_eq!(nearest_racer_distance([0.0; 3], &[]), 1000.0);
+        assert_eq!(nearest_racer_distance([0.0; 3], &[[100.0, 5.0, 40.0], [0.0, 0.0, 120.0]]), 110.0);
+        let plane = GroundHit::at([0.0, 0.0, 0.0], 0.0, [0.0, 1.0, 0.0], 1);
+        // 64 steps = 32 calls: all fire below g_SchedStep 16 (8), then every call, every 2nd or
+        // every 4th of the remaining 24.
+        for (car_x, wanted) in [(50.0_f32, 32), (110.0, 20), (200.0, 14)] {
+            let mut world = SmackWorld::new(&[record()]);
+            let b = &mut world.bodies[0];
+            b.asleep = false;
+            b.car.pair.active_7c = true;
+            b.car.pair.position_330[1] = 3.0;
+            b.car.pair.velocity_33c = [2.0, 0.0, 0.0];
+            b.update_world_points();
+            let mut calls = 0;
+            let mut globals = PairGlobals::default();
+            for _ in 0..64 {
+                world.advance(1.0 / 64.0, &[[car_x, 0.0, 0.0]], &mut |_| {
+                    calls += 1;
+                    Some(plane)
+                }, &mut globals);
+                assert!(!world.bodies[0].asleep);
+            }
+            assert_eq!(calls, wanted, "car at {car_x}");
+        }
+    }
 }
 
 /// All smackable cars of a track and their 64 Hz clock. The 32 Hz callbacks
@@ -704,6 +759,10 @@ impl SmackWorld {
 
     /// Advance by `dt` seconds. `real_cars`: positions of the real cars
     /// (`+0x7f` set); `ground`: the support plane under a point.
+    /// The ground tick runs at the rate of `Sched_RateQuery` 0x414b10 (row 3, recorded) for
+    /// the object car's `+0x78`, the octagonal distance to the nearest real car capped at 1000
+    /// (0x417190): every 32 Hz call below 96, every 2nd from 96, every 4th from 128, phase
+    /// `index | 0x100` (read upstream, A176).
     /// Approximation A176: the world runs on its own 64 Hz clock, not in the
     /// player's scheduler step.
     pub fn advance(
@@ -717,15 +776,25 @@ impl SmackWorld {
         while self.pending >= 1.0 / 64.0 {
             self.pending -= 1.0 / 64.0;
             if self.step % 2 == 0 {
-                for b in &mut self.bodies {
+                let sched_step = self.step as i32;
+                for (i, b) in self.bodies.iter_mut().enumerate() {
                     let pos = b.car.pair.position_330;
                     let near = real_cars
                         .iter()
                         .any(|c| octagon_distance(pos, *c) < WAKE_DISTANCE);
                     b.dynamics_tick(near);
                     if !b.asleep && b.car.pair.active_7c {
-                        let hit = ground(b.car.pair.position_330);
-                        b.ground_tick(hit, globals);
+                        let rate = rate_query(
+                            ROW_GROUND,
+                            nearest_racer_distance(pos, real_cars),
+                            i as i32 | 0x100,
+                            sched_step,
+                            false,
+                        );
+                        if rate.fires {
+                            let hit = ground(b.car.pair.position_330);
+                            b.ground_tick_at(hit, globals, rate.steps_per_second, rate.steps_per_call);
+                        }
                     }
                 }
             }

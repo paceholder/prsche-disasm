@@ -5,6 +5,7 @@ import vm from "node:vm";
 import { PauseMenu, drawPauseMenu, CODE as PAUSE_CODE_VALUES } from "./pause-menu.js";
 import { HudOptions } from "./hud-options.js";
 import { parseHudFiles, selectConfig, hudPreviewDraws } from "./race-hud-core.js";
+import { RaceSummary, drawRaceSummary, summaryModel } from "./race-summary.js";
 
 class Element {
   constructor() {
@@ -50,6 +51,7 @@ const context = vm.createContext({
   HTMLInputElement: Input, HTMLTextAreaElement: Textarea, HTMLSelectElement: Select,
   PauseMenu, drawPauseMenu, PAUSE_CODE: PAUSE_CODE_VALUES, // main.js imports of ./pause-menu.js
   HudOptions, parseHudFiles, selectConfig, hudPreviewDraws, // ./hud-options.js, ./race-hud-core.js
+  RaceSummary, drawRaceSummary, summaryModel, // and of ./race-summary.js
 });
 const source = readFileSync(new URL("main.js", import.meta.url), "utf8")
   .replace(/^import .*;\r?\n/gm, "")
@@ -315,7 +317,11 @@ context.testApi.setViewer({
 });
 const tick = () => context.testApi.updateNavigation(1 / 60);
 const resultModal = element("#raceResultsModal");
-for (const terminalPhase of [4, 5]) {
+// Phase 4 (finished, the race goes on until Race_EndCheck 0x417010) shows no results yet.
+phase = 4;
+tick();
+assert.equal(resultModal.hidden, true, "phase 4 does not present results");
+for (const terminalPhase of [5]) {
   phase = 2;
   tick();
   phase = terminalPhase;

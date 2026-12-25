@@ -120,6 +120,11 @@ pub trait FieldQueue {
     fn store_smack_cars(&mut self, _cars: &[PairCar]) {}
     /// `Camera_UpdateAll` (prio 100) after the integrations.
     fn camera(&mut self, _player: &OriginalCar) {}
+    /// The race bookkeeping (`race::finish`): progress at prio 0x19 on even steps, the end
+    /// check after the queue on odd steps. `None`: not run.
+    fn race_table(&mut self) -> Option<&mut crate::race::finish::RaceTable> {
+        None
+    }
     /// The retained support arena `Car_TrackLocate` queries; `None` on the
     /// legacy grid (no body polygon).
     fn support(&self) -> Option<SupportArena<'_>> {
@@ -160,6 +165,32 @@ pub struct OriginalAiField {
     player_fraction: f32,
     /// `[0x606ac0]`: the race runs (AI cars are stepped only then).
     pub running: bool,
+    /// Set `running` from the step as `Sched_Step` 0x414ff0 does (`g_SchedStep > 0x1bf`)
+    /// instead of the caller's countdown; needed for a replay that re-runs the race.
+    pub start_by_step: bool,
+    /// Call log for the order test (`replay-ai-order.py`): `(VA, car index)` of the car
+    /// callbacks each step runs, car 0 the player. `None`: not logged.
+    pub trace: Option<Vec<(u32, usize)>>,
+}
+
+/// VAs of the logged calls (`OriginalAiField::trace`).
+pub mod trace_va {
+    pub const TRACK_LOCATE: u32 = 0x49af70;
+    pub const READ_INPUTS: u32 = 0x4991e0;
+    pub const TARGET_SPEED: u32 = 0x40b650;
+    pub const DRIVE: u32 = 0x40bfe0;
+    pub const DYNAMICS: u32 = 0x49fd30;
+    pub const GROUND: u32 = 0x49bd40;
+    pub const COLLIDE: u32 = 0x498ff0;
+    pub const PROGRESS: u32 = 0x4169b0;
+    pub const INTEGRATE_POSITION: u32 = 0x49b7a0;
+    pub const INTEGRATE_ORIENTATION: u32 = 0x49b8e0;
+}
+
+fn log(trace: &mut Option<Vec<(u32, usize)>>, va: u32, car: usize) {
+    if let Some(t) = trace {
+        t.push((va, car));
+    }
 }
 
 impl OriginalAiField {
@@ -180,6 +211,8 @@ impl OriginalAiField {
             player_laps: 0,
             player_fraction: 0.0,
             running: false,
+            start_by_step: false,
+            trace: None,
         }
     }
 
@@ -270,6 +303,9 @@ impl OriginalAiField {
         queue: &mut impl FieldQueue,
     ) {
         let step = player.car.globals.sched_step_606ac4;
+        if self.start_by_step {
+            self.running = step > 0x1bf;
+        }
         let run_ai = self.running;
         for c in &mut self.cars {
             c.vehicle.car.globals.sched_step_606ac4 = step;
@@ -284,6 +320,7 @@ impl OriginalAiField {
                 racers.extend(self.cars.iter().map(|c| c.vehicle.car.position_330));
             }
             track_locate(&mut player.car, &mut player.locator, t, support, &racers);
+            log(&mut self.trace, trace_va::TRACK_LOCATE, 0);
             self.player_locator = player.locator.track;
             let pf = self.fraction(self.player_locator.node_00 as i32);
             let player_af8 = Self::count_lap(&mut self.player_laps, &mut self.player_fraction, pf);
@@ -340,6 +377,7 @@ impl OriginalAiField {
                 let (mut cc, ce) = player.car.controls_view(input_word);
                 read_inputs(&mut cc, &specs, &ce);
                 player.car.store_controls(&cc, &ce);
+                log(&mut self.trace, trace_va::READ_INPUTS, 0);
             }
             if run_ai {
                 let mut world = AiWorld {
@@ -374,14 +412,20 @@ impl OriginalAiField {
                 }
             }
 
+            let lcg = &mut player.lcg;
+
             // Prio 0x1e: dynamics, then ground, per car.
             dynamics_tick(&mut player.car, lcg);
+            log(&mut self.trace, trace_va::DYNAMICS, 0);
             queue.ground(0, &mut player.car, &mut player.ground, &mut player.owners, lcg);
+            log(&mut self.trace, trace_va::GROUND, 0);
             if run_ai {
                 for (i, c) in self.cars.iter_mut().enumerate() {
                     let v = &mut c.vehicle;
                     dynamics_tick(&mut v.car, lcg);
+                    log(&mut self.trace, trace_va::DYNAMICS, i + 1);
                     queue.ground(i + 1, &mut v.car, &mut v.ground, &mut v.owners, lcg);
+                    log(&mut self.trace, trace_va::GROUND, i + 1);
                 }
             }
 
@@ -389,16 +433,50 @@ impl OriginalAiField {
             // they run: before that their dynamics and integration don't).
             self.collide(player, globals, queue, run_ai);
         }
+        // `0x417800` (race order) is not ported here (approximation A41).
+        // Every step, prio 0x19: Car_TrackProgressTick 0x4169b0 (race::finish), queued in the
+        // every-step queue `[0x606acc]` (0x411130); it acts on even steps only, so it runs
+        // after the even queue, before the integrations (recorded: replay-ai-order.py). The
+        // race state +0xb50 it sets cuts the human's controls in Car_ApplyControls and brakes
+        // the AI planners from the next even step on.
+        if step & 1 == 0 {
+            if let Some(t) = queue.race_table() {
+                let mut cars = vec![(self.player_locator.node_00 as i32, player.car.vel_ground_d58[2])];
+                cars.extend(
+                    self.cars
+                        .iter()
+                        .map(|c| (c.ai.locator_08.node_00 as i32, c.vehicle.car.vel_ground_d58[2])),
+                );
+                t.even_step(step, &cars, &self.track.nodes);
+                player.car.field_b50 = t.cars[0].state_b50;
+                for (c, r) in self.cars.iter_mut().zip(&t.cars[1..]) {
+                    c.vehicle.car.field_b50 = r.state_b50;
+                }
+                for i in 0..cars.len() {
+                    log(&mut self.trace, trace_va::PROGRESS, i);
+                }
+            }
+        }
         // Every step, prio 0x1e: the integrations.
         integrate_position(&mut player.car);
         integrate_orientation(&mut player.car);
+        log(&mut self.trace, trace_va::INTEGRATE_POSITION, 0);
+        log(&mut self.trace, trace_va::INTEGRATE_ORIENTATION, 0);
         if run_ai {
-            for c in &mut self.cars {
+            for (i, c) in self.cars.iter_mut().enumerate() {
                 integrate_position(&mut c.vehicle.car);
                 integrate_orientation(&mut c.vehicle.car);
+                log(&mut self.trace, trace_va::INTEGRATE_POSITION, i + 1);
+                log(&mut self.trace, trace_va::INTEGRATE_ORIENTATION, i + 1);
             }
         }
         queue.camera(&player.car);
+        if step & 1 == 1 {
+            if let Some(t) = queue.race_table() {
+                // The speech queue state is not modelled: taken as idle (approximation A290).
+                t.odd_step(step, true);
+            }
+        }
         player.car.globals.sched_step_606ac4 = step.wrapping_add(1);
         for c in &mut self.cars {
             c.vehicle.car.globals.sched_step_606ac4 = step.wrapping_add(1);
@@ -420,6 +498,9 @@ impl OriginalAiField {
             pairs.extend(self.cars.iter().map(|c| pair_car(&c.vehicle.car, c.vehicle.half_extents)));
         }
         let n_cars = pairs.len();
+        for i in 0..n_cars {
+            log(&mut self.trace, trace_va::COLLIDE, i);
+        }
         pairs.extend(queue.smack_cars());
         globals.rand_state_5d1028 = lcg.state_5d1028;
         globals.rand_mul_5d102c = lcg.multiplier_5d102c;
