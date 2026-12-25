@@ -1308,6 +1308,8 @@ pub struct Renderer {
     particle_clock: nfs_assets::particles::ParticleClock,
     particle_defs: Vec<nfs_assets::particles::ParticleDef>,
     car_particles: Option<nfs_assets::particles::CarParticles>,
+    /// Skid mark store and wheel trackers (`skid_feed`; built on the first step).
+    skid_feed: Option<nfs_assets::skid_feed::SkidFeed>,
     car_particle_clock: f32,
     /// Barrier contacts of the collide ticks since the last effects update.
     spark_contacts: Vec<SparkContact>,
@@ -2496,6 +2498,7 @@ impl Renderer {
             particle_clock: Default::default(),
             particle_defs: Vec::new(),
             car_particles: None,
+            skid_feed: None,
             car_particle_clock: 0.0,
             camera_layout,
             specular_sampler,
@@ -3868,6 +3871,17 @@ impl Renderer {
                 push_precipitation(&mut glares, system, &pose, &camera);
             }
         }
+        let mut skids = EffectBatches::default();
+        if cfg!(feature = "experimental-original-port") {
+            if let Some(feed) = &self.skid_feed {
+                push_skids(
+                    &mut skids,
+                    &feed.store,
+                    nfs_assets::physics::original_adapter::from_original,
+                    camera.eye,
+                );
+            }
+        }
         let view_projection = self.camera.view_projection(self.width, self.height);
         self.effects.draw(
             &self.device,
@@ -3877,6 +3891,7 @@ impl Renderer {
             view_projection,
             &shadows,
             &glares,
+            &skids,
         );
     }
 
@@ -4957,6 +4972,21 @@ impl Renderer {
             self.car_particle_clock -= step;
             car_particles.tick(self.particle_manager.far, &mut self.particle_manager.random);
         }
+    }
+
+    /// Debug: skid mark strips in use (not free, more than 2 vertices) and their vertices, then feed built, max skid, surface.
+    pub fn skid_stats(&self) -> [f32; 5] {
+        // Also: feed built (1/0), player's largest wheel skid `w+0xb8`, wheel 0 surface.
+        let (skid, surface) = self.original_vehicle.as_ref().map_or((-1.0, -1.0), |v| {
+            let max = v.car.wheels.iter().map(|w| w.tyre.skid_b8).fold(0.0, f32::max);
+            (max, v.car.wheels[0].tyre.surface_8c as f32)
+        });
+        let built = f32::from(self.skid_feed.is_some());
+        let Some(feed) = &self.skid_feed else { return [0.0, 0.0, built, skid, surface] };
+        let strips = feed.store.buckets.iter().filter_map(|b| b.strips.as_ref()).flatten();
+        let used = strips.filter(|s| s.state() != nfs_assets::skid_marks::STRIP_FREE && s.count() > 2);
+        let (n, v) = used.fold((0, 0), |(n, v), s| (n + 1, v + s.count()));
+        [n as f32, v as f32, built, skid, surface]
     }
 
     /// Debug: drawn track systems, their live particles, emitters, car particles.
@@ -7062,6 +7092,8 @@ impl Renderer {
 
     /// Race (re)start of the original car at the 6 DOF body's spawn pose.
     fn restart_original_vehicle(&mut self) {
+        // `Race_Init` 0x414eb0 clears the skid store (0x479dd0) and resets the trackers.
+        self.skid_feed = None;
         self.drawn_states = None;
         self.input_record.clear();
         if let Some(v) = &mut self.original_vehicle {
@@ -7258,6 +7290,7 @@ impl Renderer {
             }
         }
 
+        let (skid_feed, track_nodes) = (&mut self.skid_feed, self.original_ai_track.as_ref().map(|t| &t.nodes));
         let mut queue = Queue {
             surface: self.road_surface.as_ref(),
             ground,
@@ -7295,6 +7328,9 @@ impl Renderer {
                 word,
             );
             scheduler_step(car, word, lcg, &mut queue);
+            if cfg!(feature = "experimental-original-port") {
+                skid_step(skid_feed, track_nodes, &[&*car]);
+            }
             let (pose, view) = sample(car, queue.camera);
             states.push(pose, view);
         }
@@ -9450,4 +9486,42 @@ fn replay_word(record: &mut Vec<u32>, replay: Option<&[u32]>, step: i32, live: u
         record.push(live);
     }
     live
+}
+
+/// One 64 Hz step of the skid marks (`Car_WheelEffects` 0x4a2880 for every car that is active,
+/// not frozen and not a track object `+0x52c & 0x80`; `SkidMarks_Fade` on odd steps). The store is
+/// built on the first call over the track node bounds (approximation A324). Read, not recorded.
+fn skid_step(
+    feed: &mut Option<nfs_assets::skid_feed::SkidFeed>,
+    nodes: Option<&nfs_assets::race::original_ai::track::TrackNodes>,
+    cars: &[&nfs_assets::physics::original_vehicle::OriginalCar],
+) {
+    use nfs_assets::skid_feed::{SkidFeed, WheelInput};
+    let feed = feed.get_or_insert_with(|| {
+        let mut min = [f32::MAX; 2];
+        let mut max = [f32::MIN; 2];
+        let points = nodes.into_iter().flat_map(|n| n.nodes.iter().map(|n| n.pos_04));
+        for p in points.chain(cars.iter().map(|c| c.position_330)) {
+            min = [min[0].min(p[0]), min[1].min(p[2])];
+            max = [max[0].max(p[0]), max[1].max(p[2])];
+        }
+        // SPECIALFX >= 2: the viewer has no such setting, marks are always on (A324).
+        SkidFeed::new(min, max, true)
+    });
+    for (index, car) in cars.iter().enumerate() {
+        if car.active_7f == 0 || car.frozen_7d != 0 || car.flags_52c & 0x80 != 0 {
+            continue;
+        }
+        let wheels: [WheelInput; 4] = std::array::from_fn(|i| {
+            let w = &car.wheels[i];
+            WheelInput {
+                contact: w.point_40,
+                surface: w.tyre.surface_8c as u32,
+                alt_grip: w.tyre.alt_grip_80 != 0,
+                skid: w.tyre.skid_b8,
+            }
+        });
+        feed.step_car(index, car.specs.tyre_width_84, car.vel_dir_348, &wheels);
+    }
+    feed.end_step();
 }

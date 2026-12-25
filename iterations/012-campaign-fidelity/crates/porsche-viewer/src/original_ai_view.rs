@@ -326,6 +326,11 @@ impl Renderer {
                 word,
             );
             field.step(player, word, &mut self.pair_globals, &mut queue);
+            if cfg!(feature = "experimental-original-port") {
+                let cars: Vec<&OriginalCar> =
+                    std::iter::once(&player.car).chain(field.cars.iter().map(|c| &c.vehicle.car)).collect();
+                super::skid_step(&mut self.skid_feed, Some(&field.track.nodes), &cars);
+            }
             let (pose, view) = sample(player, queue.camera);
             states.push(pose, view);
             for (d, p) in self.drawn_ai.iter_mut().zip(ai_poses(field)) {

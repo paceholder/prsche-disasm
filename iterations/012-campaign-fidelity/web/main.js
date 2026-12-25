@@ -3811,6 +3811,7 @@ window.__nfs = {
       cameraEye: Array.from(cameraEye),
       status: statusLine.textContent,
       sparks: Array.from(viewer.get_spark_stats?.() ?? []),
+      skids: Array.from(viewer.get_skid_stats?.() ?? []),
       weather: Array.from(viewer.get_weather_stats?.() ?? []),
       precipitation: Array.from(viewer.get_precipitation_stats?.() ?? []),
       ai: JSON.parse(viewer.original_ai_state?.() ?? "null"),

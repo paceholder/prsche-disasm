@@ -12,6 +12,8 @@ pub mod collision_box;
 pub mod lights;
 pub mod particles;
 pub mod precipitation;
+pub mod skid_feed;
+pub mod skid_marks;
 pub mod sparks;
 pub mod physics;
 pub mod race;

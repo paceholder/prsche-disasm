@@ -638,6 +638,11 @@ impl BrowserViewer {
         }
     }
 
+    /// Debug: skid mark strips in use (live or fading) and their vertices.
+    pub fn get_skid_stats(&self) -> Vec<f32> {
+        self.renderer.as_ref().map(|r| r.skid_stats().to_vec()).unwrap_or_default()
+    }
+
     /// Debug: drawn track particle systems, their particles, emitters, car particles.
     pub fn get_particle_stats(&self) -> Vec<f32> {
         self.renderer.as_ref().map(|r| r.particle_stats().to_vec()).unwrap_or_default()

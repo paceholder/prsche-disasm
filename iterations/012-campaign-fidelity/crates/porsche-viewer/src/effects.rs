@@ -36,6 +36,11 @@ const GLARE_EYE_OFFSET: f32 = 0.3;
 pub const SHADOW_TEXTURE: &str = "SHAD";
 /// Approximation A21: lift above the road instead of the original z bias.
 const SHADOW_LIFT: f32 = 0.03;
+/// Approximation A325: the original draws skid marks with a z bias
+/// `round(-80000·k/d²)` clamped to -10..-1 (0x478aa0); how one unit maps to a depth-buffer
+/// step of the driver is unknown, so one fixed bias (constant and slope) stands in.
+const SKID_DEPTH_BIAS: wgpu::DepthBiasState =
+    wgpu::DepthBiasState { constant: -4, slope_scale: -2.0, clamp: 0.0 };
 /// The original drops shadow vertices from `car.y + 1.75` onto the road.
 pub const SHADOW_PROBE_HEIGHT: f32 = 1.75;
 
@@ -149,6 +154,49 @@ pub fn push_car_glares(
             }
             let [cr, cg, cb] = argb_rgb(argb);
             out.push_quad(texture, corners, uvs, [cr, cg, cb, intensity.min(1.0)]);
+        }
+    }
+}
+
+/// Skid mark texture in `common.fsh` (`SKDP`, FourCC the strips ask 0x44d320 for).
+pub const SKID_TEXTURE: &str = "SKDP";
+/// Strips with the first or last vertex farther than this (x/z) from the camera are skipped
+/// (`SkidStrip_Draw` 0x478aa0).
+pub const SKID_DRAW_RANGE: f32 = 100.0;
+
+/// Skid mark strips of the store as triangles (0x47a060 draws every non-free strip of a bucket,
+/// 0x478aa0 each strip with more than 2 vertices within 100 m of the camera). Vertex order is
+/// the inferred triangle strip L, R, L, R...; UV `(k & 1, (k >> 1) & 1)` as the shared array
+/// 0x628b64; colours are the strip's ARGB (`0x5d00a8` table x intensity).
+pub fn push_skids(
+    out: &mut EffectBatches,
+    store: &nfs_assets::skid_marks::SkidStore,
+    to_scene: impl Fn([f32; 3]) -> Vec3,
+    eye: Vec3,
+) {
+    let near = |p: [f32; 3]| {
+        let v = to_scene(p);
+        (v.x - eye.x).abs() <= SKID_DRAW_RANGE && (v.z - eye.z).abs() <= SKID_DRAW_RANGE
+    };
+    let list = out.batches.entry(SKID_TEXTURE.to_string()).or_default();
+    for strips in store.buckets.iter().filter_map(|b| b.strips.as_ref()) {
+        for s in strips.iter().filter(|s| s.state() != nfs_assets::skid_marks::STRIP_FREE) {
+            let n = s.count();
+            if n <= 2 || !near(s.vertices[0]) || !near(s.vertices[n - 1]) {
+                continue;
+            }
+            let vertex = |k: usize| {
+                let c = s.colours[k];
+                let [r, g, b] = argb_rgb(c);
+                EffectVertex {
+                    position: to_scene(s.vertices[k]).to_array(),
+                    uv: [(k & 1) as f32, ((k >> 1) & 1) as f32],
+                    color: [r, g, b, (c >> 24) as f32 / 255.0],
+                }
+            };
+            for k in 0..n - 2 {
+                list.extend([vertex(k), vertex(k + 1), vertex(k + 2)]);
+            }
         }
     }
 }
@@ -326,6 +374,7 @@ pub struct Effects {
     textures: BTreeMap<String, wgpu::BindGroup>,
     glare_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
+    skid_pipeline: wgpu::RenderPipeline,
     vertex_buffer: Option<(wgpu::Buffer, usize)>,
 }
 
@@ -395,7 +444,7 @@ impl Effects {
             bind_group_layouts: &[Some(&uniform_layout), Some(&texture_layout)],
             immediate_size: 0,
         });
-        let pipeline = |entry: &str, blend: wgpu::BlendState| {
+        let pipeline = |entry: &str, blend: wgpu::BlendState, bias: wgpu::DepthBiasState| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&layout),
@@ -425,7 +474,7 @@ impl Effects {
                     depth_write_enabled: Some(false),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: Default::default(),
-                    bias: Default::default(),
+                    bias,
                 }),
                 multisample: Default::default(),
                 multiview_mask: None,
@@ -445,8 +494,9 @@ impl Effects {
             },
         };
         Self {
-            glare_pipeline: pipeline("fs_glare", additive),
-            shadow_pipeline: pipeline("fs_shadow", wgpu::BlendState::ALPHA_BLENDING),
+            glare_pipeline: pipeline("fs_glare", additive, Default::default()),
+            shadow_pipeline: pipeline("fs_shadow", wgpu::BlendState::ALPHA_BLENDING, Default::default()),
+            skid_pipeline: pipeline("fs_shadow", wgpu::BlendState::ALPHA_BLENDING, SKID_DEPTH_BIAS),
             uniform,
             uniform_group,
             texture_layout,
@@ -512,17 +562,19 @@ impl Effects {
         view_projection: Mat4,
         shadows: &EffectBatches,
         glares: &EffectBatches,
+        skids: &EffectBatches,
     ) {
         let mut vertices: Vec<EffectVertex> = Vec::new();
         let mut draws = Vec::new();
-        for (is_glare, batches) in [(false, shadows), (true, glares)] {
+        // Skid marks first (road level), then shadows, then glares.
+        for (kind, batches) in [(2u8, skids), (0, shadows), (1, glares)] {
             for (name, list) in &batches.batches {
                 if list.is_empty() || !self.textures.contains_key(name) {
                     continue;
                 }
                 let start = vertices.len() as u32;
                 vertices.extend_from_slice(list);
-                draws.push((is_glare, name.clone(), start..vertices.len() as u32));
+                draws.push((kind, name.clone(), start..vertices.len() as u32));
             }
         }
         if draws.is_empty() {
@@ -567,8 +619,12 @@ impl Effects {
             });
             pass.set_bind_group(0, &self.uniform_group, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
-            for (is_glare, name, range) in draws {
-                pass.set_pipeline(if is_glare { &self.glare_pipeline } else { &self.shadow_pipeline });
+            for (kind, name, range) in draws {
+                pass.set_pipeline(match kind {
+                    1 => &self.glare_pipeline,
+                    2 => &self.skid_pipeline,
+                    _ => &self.shadow_pipeline,
+                });
                 pass.set_bind_group(1, &self.textures[&name], &[]);
                 pass.draw(range, 0..1);
             }
@@ -581,6 +637,24 @@ impl Effects {
 mod tests {
     use super::*;
     use nfs_assets::lights::LightInputs;
+
+    #[test]
+    fn skid_strips_become_triangles_within_range() {
+        use nfs_assets::skid_marks::{SkidBucket, SkidStore};
+        let mut store = SkidStore::new(vec![SkidBucket::new([-1e9; 3], [1e9; 3], 0)], 12, true);
+        let mut t = nfs_assets::skid_marks::SkidTracker::new(205.0, true);
+        for i in 0..20 {
+            store.mark(&mut t, 0, [i as f32 * 0.5, 0.0, 0.0], 0.9, 0, [1.0, 0.0, 0.0], 0.1, 1.0, &|_| 0);
+        }
+        let mut out = EffectBatches::default();
+        push_skids(&mut out, &store, Vec3::from, Vec3::ZERO);
+        let list = &out.batches[SKID_TEXTURE];
+        assert!(!list.is_empty() && list.len() % 3 == 0);
+        assert!(list.iter().all(|v| v.uv[0] <= 1.0 && v.color[3] <= 1.0));
+        let mut far = EffectBatches::default();
+        push_skids(&mut far, &store, Vec3::from, Vec3::new(500.0, 0.0, 0.0));
+        assert!(far.batches[SKID_TEXTURE].is_empty());
+    }
 
     fn brake_glare() -> CarGlare {
         CarGlare {
