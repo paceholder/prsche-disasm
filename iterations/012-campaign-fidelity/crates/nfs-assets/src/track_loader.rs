@@ -187,12 +187,180 @@ fn uv_animate_speed(mt: &[u8]) -> Option<i32> {
     None
 }
 
+/// Constant vertex colour of a track material whose render method keeps a `LayerAmbient`
+/// layer (`RCustomLayers::LayerAmbient`, entry type 0x8007, apply 0x448c70: writes its
+/// parameter word into every vertex colour). The scene loader 0x44a770 builds a material's
+/// layers from the `RMth` chunk named at `mt +0x10`; `0x44bf70` keeps an entry when its mask
+/// is 0 or shares a bit with the `mt +0x0c` flags. Track methods keep either this layer
+/// (flag 0x10: objects, signs) or the `df` data layer (entry type 6, flag 8: road, cliffs);
+/// the draw then copies the `df` words unchanged (0x540ce0). `RMth` layout: name (16),
+/// group, entry and parameter counts, 16-byte groups, 16-byte entries
+/// `{u16 pass, tag, type, arg, mask}`, 16-byte parameter descriptors `{u16 pass, tag,
+/// offset, size, _}`, then the default values. Parameter overrides in the `mt` record are
+/// not read (shipped tracks override only the render state).
+fn ambient_layer_colour(rmth: &[u8], flags: u32) -> Option<[f32; 4]> {
+    let (groups, entries, params) = (
+        u32le(rmth, 0x10).ok()? as usize,
+        u32le(rmth, 0x14).ok()? as usize,
+        u32le(rmth, 0x18).ok()? as usize,
+    );
+    let entry_base = 0x1c + groups.checked_mul(16)?;
+    let param_base = entry_base + entries.checked_mul(16)?;
+    let blob = param_base + params.checked_mul(16)?;
+    let tag = (0..entries).find_map(|i| {
+        let e = entry_base + i * 16;
+        let (ty, mask) = (u32le(rmth, e + 4).ok()?, u32le(rmth, e + 12).ok()?);
+        (ty == 0x8007 && (mask == 0 || flags & mask != 0)).then(|| bytes(rmth, e, 4).ok())?
+    })?;
+    (0..params).find_map(|i| {
+        let p = param_base + i * 16;
+        if bytes(rmth, p, 4).ok()? != tag || u32le(rmth, p + 8).ok()? != 4 {
+            return None;
+        }
+        let off = blob + u32le(rmth, p + 4).ok()? as usize;
+        Some(df_rgba(bytes(rmth, off, 4).ok()?))
+    })
+}
+
+/// Tag word of the `sR` render-state layer in `RMth` layer definitions and its key in the
+/// sorted key table (type 8, vtable 0x5b69bc → `Render_ApplyLayerState` 0x540660).
+const RENDER_STATE_KEY: u32 = 0x5273_0001;
+
+/// A track `RMth` record as `RenderMethod` construction 0x44bf70 reads it: the sorted, unique
+/// tag words of its layer definitions (an `mt` layer index points into this table, 0x44a220)
+/// and the method's default `sR` block `{shade, blend enable, blend mode, cull, z bias, -1}`.
+struct RenderMethod<'a> {
+    /// The whole record (also read by `ambient_layer_colour`).
+    data: &'a [u8],
+    keys: Vec<u32>,
+    state: Option<[i32; 6]>,
+}
+
+/// `RMth` layout after the 16-byte name: pass count, layer definition count, default count;
+/// pass records (16 bytes) from +0x1c, then layer definitions `{tag, type, param, mask}`, then
+/// defaults `{key, offset, size, _}`, then the default data blob [VA 0x44bf70].
+fn render_methods(misc: &[Entry]) -> BTreeMap<String, RenderMethod<'_>> {
+    let mut out = BTreeMap::new();
+    for e in misc.iter().filter(|e| e.tag == "RMth") {
+        let d: &[u8] = &e.data;
+        let parse = || -> Option<(String, RenderMethod<'_>)> {
+            let name = c_string(d.get(..16)?);
+            let (passes, defs, defaults) =
+                (u32le(d, 0x10).ok()? as usize, u32le(d, 0x14).ok()? as usize, u32le(d, 0x18).ok()? as usize);
+            let def_base = 0x1c + passes * 16;
+            let mut keys = (0..defs)
+                .map(|i| u32le(d, def_base + i * 16).ok())
+                .collect::<Option<Vec<_>>>()?;
+            keys.sort_unstable();
+            keys.dedup();
+            let default_base = def_base + defs * 16;
+            let blob = default_base + defaults * 16;
+            let mut state = None;
+            for i in 0..defaults {
+                let h = default_base + i * 16;
+                let (key, off, size) =
+                    (u32le(d, h).ok()?, u32le(d, h + 4).ok()? as usize, u32le(d, h + 8).ok()?);
+                if key == RENDER_STATE_KEY && size == 24 {
+                    state = Some(state_block(d, blob + off)?);
+                }
+            }
+            Some((name, RenderMethod { data: d, keys, state }))
+        };
+        if let Some((name, method)) = parse() {
+            out.insert(name, method);
+        }
+    }
+    out
+}
+
+fn state_block(d: &[u8], at: usize) -> Option<[i32; 6]> {
+    let mut s = [0; 6];
+    for (k, v) in s.iter_mut().enumerate() {
+        *v = u32le(d, at + k * 4).ok()? as i32;
+    }
+    Some(s)
+}
+
+/// The `sR` block a material draws with: an `mt` layer whose index names the method's `sR`
+/// key replaces the method default (material loader 0x44a770; layer headers as in
+/// `uv_animate_speed`).
+fn material_render_state(mt: &[u8], method: Option<&RenderMethod<'_>>) -> Option<[i32; 6]> {
+    let method = method?;
+    let mut state = method.state;
+    let counts = u32le(mt, 8).ok()?;
+    let (ntex, nlayers) = ((counts & 0xffff) as usize, (counts >> 16) as usize);
+    let headers = 0x20 + ntex * 0x2c;
+    let blob = headers + nlayers * 16;
+    for i in 0..nlayers {
+        let h = headers + i * 16;
+        let (index, off, size) =
+            (u32le(mt, h).ok()? as usize, u32le(mt, h + 4).ok()? as usize, u32le(mt, h + 8).ok()?);
+        if method.keys.get(index) == Some(&RENDER_STATE_KEY) && size == 24 {
+            state = Some(state_block(mt, blob + off)?);
+        }
+    }
+    state
+}
+
+/// Whether a track material is drawn without back-face culling: its `sR` block through
+/// `Render_ApplyLayerState` 0x540660 and the THRASH driver ends with `D3DRS_CULLMODE =
+/// D3DCULL_NONE` (cull field 1 selects the view's mode, `[[0x69ed0c]+4]+0x10`, any other
+/// value none [VA 0x540590]); recorded, `render_state::draw_state`. Every track method
+/// default has 1; the `MatState` materials (posts, bushes, wires) override it with 0. Track
+/// masks never set 0x20, so the per-primitive plane test of 0x449390 (its `$n` plane layer,
+/// tag 0x8000) never runs on track geometry.
+fn track_material_double_sided(state: Option<[i32; 6]>, render_method: &str) -> bool {
+    match state {
+        Some(s) => crate::render_state::draw_state(&s).double_sided,
+        None => render_method != "Opaque",
+    }
+}
+
 /// Preserve the pre-PR26 render-method classification. Alpha distribution alone does
 /// not prove the original method registry's blend state (`FUN_0044a770`, A190).
-fn track_alpha_mode(render_method: &str, rgba: &[u8]) -> AlphaMode {
+/// `S_UVAnimate` is the shadow method of the tracks (`sh80`, sway layer mode 2,
+/// `docs/re/water.md`): its `sR` block enables blending (read from the `RMth` data, not
+/// recorded), so the texture alpha is a soft mask, not a cut-out. Behind
+/// `experimental-original-port` (evidence gate).
+fn track_shadow_method(render_method: &str) -> bool {
+    cfg!(feature = "experimental-original-port") && render_method == "S_UVAnimate"
+}
+
+/// A texture whose alpha is a soft sheet (sea `wtr3`/`wtr4`, shore foam `seaa`/`seaf..h`,
+/// rivers, waterfalls, some windows): at least half of its texels partly transparent (alpha
+/// 9..246) and at most 15 % clear (0..8). Foliage and decals (mostly 0/255 or many clear
+/// texels) are not.
+fn translucent_sheet(rgba: &[u8]) -> bool {
+    let n = rgba.len() / 4;
+    let (mut mid, mut clear) = (0usize, 0usize);
+    for p in rgba.as_chunks::<4>().0 {
+        match p[3] {
+            0..=8 => clear += 1,
+            9..=246 => mid += 1,
+            _ => {}
+        }
+    }
+    n > 0 && mid * 2 >= n && clear * 100 <= n * 15
+}
+
+/// Alpha mode of a track material. `state` is the material's `sR` block (method default or
+/// the `mt` override). With `experimental-original-port`: when that block resolves to
+/// `SRCALPHA`/`INVSRCALPHA` blending through `Render_ApplyLayerState` 0x540660 and the dx7
+/// driver (recorded, `render_state::draw_state`; every `Normal`, `UVAnimate`, `FakeSort`,
+/// `FullAmbient`, `FA_UVAnim` and `S_*` default `{1, 2, 0, 1, z, -1}`), a soft-alpha sheet
+/// ([`translucent_sheet`]) is drawn blended. Other textures of those methods stay cut out:
+/// for 0/255 alpha the blend gives the same pixels, and our blend path (sorted, no depth
+/// write) is not the original's draw order (A190). Without the feature the method name alone
+/// decides.
+fn track_alpha_mode(render_method: &str, state: Option<[i32; 6]>, rgba: &[u8]) -> AlphaMode {
+    let blended_sheet = || {
+        cfg!(feature = "experimental-original-port")
+            && state.is_some_and(|s| crate::render_state::draw_state(&s).alpha_blended())
+            && translucent_sheet(rgba)
+    };
     if !rgba.as_chunks::<4>().0.iter().any(|p| p[3] < 255) {
         AlphaMode::Opaque
-    } else if render_method == "Transparency" {
+    } else if render_method == "Transparency" || track_shadow_method(render_method) || blended_sheet() {
         AlphaMode::Blend
     } else {
         AlphaMode::Mask
@@ -304,9 +472,12 @@ pub fn load_direction(files: &AssetFiles, track: &str, reverse: bool) -> Result<
     }
 
     let mut matmap = BTreeMap::new();
+    // Material index -> constant vertex colour of its `LayerAmbient` layer.
+    let mut ambient_colour: BTreeMap<usize, [f32; 4]> = BTreeMap::new();
     let mut material_entries: Vec<_> = crp.misc.iter().filter(|e| e.tag == "mt").collect();
     material_entries.sort_by_key(|e| e.index);
 
+    let methods = render_methods(&crp.misc);
     for e in material_entries {
         let render_method = if e.data.len() >= 32 {
             c_string(bytes(&e.data, 16, 16).map_err(|err| format!("mt{}: {err}", e.index))?)
@@ -323,17 +494,36 @@ pub fn load_direction(files: &AssetFiles, track: &str, reverse: bool) -> Result<
         };
 
         let texture = tex_map.get(&tex_name).copied();
+        let state = material_render_state(&e.data, methods.get(&render_method));
         let alpha_mode = texture.map_or(AlphaMode::Opaque, |t_idx| {
-            track_alpha_mode(&render_method, &scene.textures[t_idx].rgba)
+            track_alpha_mode(&render_method, state, &scene.textures[t_idx].rgba)
         });
 
-        let double_sided = render_method != "Opaque";
-        let depth_bias = if e.data.len() >= 0x118 {
+        let double_sided = track_material_double_sided(state, &render_method);
+        let mut depth_bias = if e.data.len() >= 0x118 {
             u32le(&e.data, 0x114).unwrap_or(0) as i32
         } else {
             0
         };
+        // The shadow sheet's z bias is the `sR` field 4 of its method (-3 for `S_UVAnimate`),
+        // not `mt+0x114` (absent from these records). Read from the data (0x540660 block),
+        // behind `experimental-original-port`; unit A72.
+        if track_shadow_method(&render_method) {
+            depth_bias = state.map_or(depth_bias, |s| s[4]);
+        }
 
+        // `LayerAmbient` materials take the layer's constant instead of `df`. Which layers a
+        // material keeps (mask rule of `RenderMethod` construction 0x44bf70, layer factory
+        // 0x53f230) and the apply 0x448c70 are read, not recorded: behind
+        // `experimental-original-port` (evidence gate; the default keeps `df` everywhere, A22).
+        let flags = u32le(&e.data, 0x0c).unwrap_or(0);
+        if let Some(c) = methods
+            .get(&render_method)
+            .filter(|_| cfg!(feature = "experimental-original-port"))
+            .and_then(|m| ambient_layer_colour(m.data, flags))
+        {
+            ambient_colour.insert(scene.materials.len(), c);
+        }
         matmap.insert(e.index, scene.materials.len());
         scene.materials.push(Material {
             name: format!("mt{}:{render_method}", e.index),
@@ -344,10 +534,14 @@ pub fn load_direction(files: &AssetFiles, track: &str, reverse: bool) -> Result<
             alpha_cutoff: 0.5,
             double_sided,
             depth_bias,
-            // Track geometry carries prelit `df` vertex colours (approximation A22).
+            // Track geometry: texture × vertex colour (`df` or the `LayerAmbient` constant).
             prelit: true,
             uv_scroll: uv_animate_speed(&e.data),
             env_slot: None,
+            // The shadow decal texture has alpha 0 on its whole border and the sheet's UVs
+            // run far outside 0..1 (-5..15 on canyon): clamped addressing fades each decal out
+            // at its border, repeat shows the wrong tile as a hard cut along road polygons.
+            clamp_uv: track_shadow_method(&render_method),
         });
     }
 
@@ -386,7 +580,6 @@ pub fn load_direction(files: &AssetFiles, track: &str, reverse: bool) -> Result<
         .collect();
     scene.particle_emitters = particle_emitters(&crp, &object_articles);
     let mut raw_meshes = Vec::new();
-    let mut single_sided = std::collections::BTreeSet::new();
     // Rendering and source collision resources are assembled separately.
     let mut prop_templates: Vec<(u32, Vec<Mesh>, Vec<PropFrame>)> = Vec::new();
     let mut total_tris = 0;
@@ -436,6 +629,7 @@ pub fn load_direction(files: &AssetFiles, track: &str, reverse: bool) -> Result<
                                 &raw_positions,
                                 uv,
                                 &matmap,
+                                &ambient_colour,
                                 format!("prop_{fourcc:#x}#{ai}/{}", pr.index),
                             ) {
                                 if !m.indices.is_empty() {
@@ -495,7 +689,6 @@ pub fn load_direction(files: &AssetFiles, track: &str, reverse: bool) -> Result<
             raw_positions.push(to_scene_coordinates([tx, ty, tz]));
         }
 
-        let article_first_mesh = raw_meshes.len();
         for pr in a
             .children
             .iter()
@@ -507,6 +700,7 @@ pub fn load_direction(files: &AssetFiles, track: &str, reverse: bool) -> Result<
                 &raw_positions,
                 uv,
                 &matmap,
+                &ambient_colour,
                 format!("{article_name}#{ai}/{}", pr.index),
             )?;
             if !m.indices.is_empty() {
@@ -526,26 +720,11 @@ pub fn load_direction(files: &AssetFiles, track: &str, reverse: bool) -> Result<
                 }
             }
         }
-        // Signs carry a front and a back plate: two coplanar primitives with opposite
-        // winding. The original culls back-facing primitives per plane in its coordinate
-        // layers (0x449390, 0x448f80), so only one plate shows from each side; drawn
-        // double-sided they z-fight. Approximation A73: such materials are culled.
-        let article_meshes = &raw_meshes[article_first_mesh..];
-        for (i, a_mesh) in article_meshes.iter().enumerate() {
-            for b_mesh in &article_meshes[i + 1..] {
-                if reverse_twins(a_mesh, b_mesh) {
-                    single_sided.insert(a_mesh.material);
-                    single_sided.insert(b_mesh.material);
-                }
-            }
-        }
-    }
-    for &m in &single_sided {
-        scene.materials[m].double_sided = false;
     }
     scene.diagnostics.push(format!(
-        "{} materials single-sided (front/back plate pairs)",
-        single_sided.len()
+        "{} of {} track materials culled by their sR state (0x540590)",
+        scene.materials.iter().filter(|m| !m.double_sided).count(),
+        scene.materials.len()
     ));
 
     let support = physics::original_support_loader::assemble_initial_track_support(&crp, &anim)?;
@@ -1205,30 +1384,6 @@ pub fn load_direction(files: &AssetFiles, track: &str, reverse: bool) -> Result<
     Ok(scene)
 }
 
-/// Whether `a` and `b` are the two plates of one surface: the same vertex positions
-/// (any triangulation) with opposite facing (a back plate of a front plate).
-fn reverse_twins(a: &Mesh, b: &Mesh) -> bool {
-    let positions = |m: &Mesh| {
-        let mut p: Vec<[u32; 3]> = m
-            .indices
-            .iter()
-            .map(|&i| m.vertices[i as usize].position.map(f32::to_bits))
-            .collect();
-        p.sort_unstable();
-        p.dedup();
-        p
-    };
-    let facing = |m: &Mesh| {
-        let mut n = glam::Vec3::ZERO;
-        for t in m.indices.chunks_exact(3) {
-            let [p, q, r] = [0, 1, 2].map(|k| glam::Vec3::from(m.vertices[t[k] as usize].position));
-            n += (q - p).cross(r - p);
-        }
-        n.normalize_or_zero()
-    };
-    a.indices.len() >= 3 && positions(a) == positions(b) && facing(a).dot(facing(b)) < -0.99
-}
-
 /// A `df` colour (D3D ARGB word, bytes B, G, R, A) as RGBA 0..1.
 ///
 /// Evidence for the byte order: the original packs byte +2 into the high five
@@ -1246,6 +1401,7 @@ fn parse_mesh(
     positions: &[[f32; 3]],
     uv: Option<&Entry>,
     materials: &BTreeMap<u16, usize>,
+    ambient_colour: &BTreeMap<usize, [f32; 4]>,
     name: String,
 ) -> Result<Mesh, String> {
     let d = &pr.data;
@@ -1325,9 +1481,12 @@ fn parse_mesh(
             }
         }
 
-        // `df` colours are D3D ARGB words (bytes B, G, R, A).
+        // `df` colours are D3D ARGB words (bytes B, G, R, A); a `LayerAmbient` material
+        // has its constant instead (`ambient_layer_colour`).
         let mut color = [1.0; 4];
-        if let (Some(df), Some(&(off, adj))) = (df, channels.get(&3)) {
+        if let Some(&c) = ambient_colour.get(&material) {
+            color = c;
+        } else if let (Some(df), Some(&(off, adj))) = (df, channels.get(&3)) {
             let c_ix = off.map_or(i, |off| raw[off + i] as usize) + adj;
             if let Some(px) = df.data.get(c_ix * 4..c_ix * 4 + 4) {
                 color = df_rgba(px);
@@ -1497,6 +1656,117 @@ mod tests {
         }
     }
 
+    /// `RMth` chunk: one group, the given entries `(tag, type, mask)` and one parameter
+    /// (tag `mA`, 4 bytes) with the default value `word`.
+    fn rmth_chunk(entries: &[(&[u8; 2], u32, u32)], word: u32) -> Vec<u8> {
+        let mut b = b"Test\0\0\0\0\0\0\0\0\0\0\0\0".to_vec();
+        for v in [1u32, entries.len() as u32, 1, 0, entries.len() as u32, 0, 1] {
+            b.extend(v.to_le_bytes());
+        }
+        for (tag, ty, mask) in entries {
+            b.extend(1u16.to_le_bytes());
+            b.extend(*tag);
+            for v in [*ty, 1, *mask] {
+                b.extend(v.to_le_bytes());
+            }
+        }
+        b.extend(1u16.to_le_bytes());
+        b.extend(b"mA");
+        for v in [0u32, 4, 0, word] {
+            b.extend(v.to_le_bytes());
+        }
+        b
+    }
+
+    /// Every `sR` block the shipped tracks draw with lies inside the domain recorded by
+    /// `replay-render-state.py` (shade 0..3, blend enable 0..3, blend mode -1..3, cull 0..2,
+    /// z bias -3..11, field 5 -1), so `render_state::draw_state` is proven for all of them.
+    #[test]
+    fn local_track_render_states_are_in_the_recorded_domain() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../local/game/GameData/Track");
+        let Ok(dir) = std::fs::read_dir(&root) else {
+            eprintln!("SKIPPED: no local game data at {}", root.display());
+            return;
+        };
+        let mut seen = std::collections::BTreeMap::new();
+        for path in dir.flatten().map(|e| e.path()) {
+            if path.extension().is_none_or(|x| x != "crp") {
+                continue;
+            }
+            let crp = parse_track_crp(&std::fs::read(&path).unwrap()).unwrap();
+            let methods = render_methods(&crp.misc);
+            for e in crp.misc.iter().filter(|e| e.tag == "mt" && e.data.len() >= 32) {
+                let name = c_string(bytes(&e.data, 16, 16).unwrap());
+                if let Some(s) = material_render_state(&e.data, methods.get(&name)) {
+                    *seen.entry((s, name)).or_insert(0) += 1;
+                }
+            }
+        }
+        assert!(!seen.is_empty());
+        for ((s, name), n) in &seen {
+            eprintln!("{s:?} {name} x{n}");
+            assert!((0..=3).contains(&s[0]) && (0..=3).contains(&s[1]), "{s:?} {name}");
+            assert!((-1..=3).contains(&s[2]) && (0..=2).contains(&s[3]), "{s:?} {name}");
+            assert!((-3..=11).contains(&s[4]) && s[5] == -1, "{s:?} {name}");
+        }
+    }
+
+    #[test]
+    fn ambient_layer_colour_follows_the_material_flags() {
+        // Entries as in the shipped `Opaque` method: `df` data layer (mask 0x40008) and
+        // `LayerAmbient` (mask 0x10); the `mt +0x0c` flags pick one (0x44bf70).
+        let rmth = rmth_chunk(&[(b"fd", 6, 0x40008), (b"mA", 0x8007, 0x10)], 0xff80_4020);
+        let c = ambient_layer_colour(&rmth, 0x30010).unwrap();
+        assert_eq!(c, df_rgba(&0xff80_4020u32.to_le_bytes()));
+        assert_eq!(ambient_layer_colour(&rmth, 0x30008), None);
+        // Mask 0: always kept.
+        let always = rmth_chunk(&[(b"mA", 0x8007, 0)], 0xffff_ffff);
+        assert_eq!(ambient_layer_colour(&always, 0), Some([1.0; 4]));
+        assert_eq!(ambient_layer_colour(&[0; 8], 0x10), None);
+    }
+
+    #[test]
+    fn local_canyon_road_keeps_df_and_objects_take_the_ambient_constant() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../local/game/GameData/Track");
+        let (Ok(crp), Ok(fsh), Ok(anim)) = (
+            std::fs::read(root.join("canyon.crp")),
+            std::fs::read(root.join("canyon.fsh")),
+            std::fs::read(root.join("animdefs.txt")),
+        ) else {
+            return;
+        };
+        let mut files = AssetFiles::new();
+        files.insert("canyon.crp".into(), crp);
+        files.insert("canyon.fsh".into(), fsh);
+        files.insert("animdefs.txt".into(), anim);
+        let scene = load(&files, "canyon").unwrap();
+        let colours = |tex: &str| -> Vec<[f32; 4]> {
+            scene
+                .meshes
+                .iter()
+                .filter(|m| {
+                    scene.materials[m.material]
+                        .texture
+                        .is_some_and(|t| scene.textures[t].name == tex)
+                })
+                .flat_map(|m| m.vertices.iter().map(|v| v.color))
+                .collect()
+        };
+        // Road (`Opaque`, flags 0x30008): `df` words, shaded.
+        let road = colours("rd74");
+        assert!(!road.is_empty());
+        assert!(road.iter().any(|c| c[..3] != [1.0; 3]));
+        // Cone (`Opaque`, flags 0x30010): `LayerAmbient` 0xffffffff (feature only; the default
+        // build keeps its `df` words).
+        let cone = colours("cone");
+        assert!(!cone.is_empty());
+        if cfg!(feature = "experimental-original-port") {
+            assert!(cone.iter().all(|c| *c == [1.0; 4]));
+        }
+    }
+
     #[test]
     fn local_canyon_waterfalls_scroll() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1523,6 +1793,43 @@ mod tests {
         assert_eq!(speed("wfw2"), Some(70));
         assert_eq!(speed("wfw4"), Some(110));
         assert_eq!(speed("ch07"), None);
+    }
+
+    #[test]
+    fn local_canyon_shadow_material_is_blended() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../local/game/GameData/Track");
+        let (Ok(crp), Ok(fsh), Ok(anim)) = (
+            std::fs::read(root.join("canyon.crp")),
+            std::fs::read(root.join("canyon.fsh")),
+            std::fs::read(root.join("animdefs.txt")),
+        ) else {
+            return;
+        };
+        let mut files = AssetFiles::new();
+        files.insert("canyon.crp".into(), crp);
+        files.insert("canyon.fsh".into(), fsh);
+        files.insert("animdefs.txt".into(), anim);
+        let scene = load(&files, "canyon").unwrap();
+        let sheet: Vec<_> = scene
+            .materials
+            .iter()
+            .filter(|m| m.texture.is_some_and(|t| scene.textures[t].name == "sh80"))
+            .collect();
+        assert_eq!(sheet.len(), 1);
+        // Evidence gate: read-not-recorded behaviour only with `experimental-original-port`.
+        let on = cfg!(feature = "experimental-original-port");
+        let m = sheet[0];
+        assert_eq!(m.alpha_mode, if on { AlphaMode::Blend } else { AlphaMode::Mask });
+        // Method default `sR` {1, 2, 0, 1, -3, -1}: z bias -3, clamped decal addressing.
+        assert_eq!(m.depth_bias, if on { -3 } else { 0 });
+        assert_eq!(m.clamp_uv, on);
+        // The decal's border has alpha 0, so clamped addressing hides what lies outside 0..1.
+        let t = &scene.textures[m.texture.unwrap()];
+        let (w, h) = (t.width as usize, t.height as usize);
+        let a = |x: usize, y: usize| t.rgba[(y * w + x) * 4 + 3];
+        assert!((0..w).all(|x| a(x, 0) == 0 && a(x, h - 1) == 0));
+        assert!((0..h).all(|y| a(0, y) == 0 && a(w - 1, y) == 0));
     }
 
     #[test]
@@ -1554,7 +1861,9 @@ mod tests {
                             && m.texture.is_some_and(|t| scene.textures[t].name == tex)
                     })
                     .unwrap_or_else(|| panic!("{track} {tex} {speed}"));
-                let expected_alpha = if m.name.ends_with(":Transparency") {
+                let sheet = cfg!(feature = "experimental-original-port")
+                    && translucent_sheet(&scene.textures[m.texture.unwrap()].rgba);
+                let expected_alpha = if m.name.ends_with(":Transparency") || sheet {
                     AlphaMode::Blend
                 } else {
                     AlphaMode::Mask
@@ -1586,7 +1895,11 @@ mod tests {
                 .iter()
                 .find(|m| m.texture.is_some_and(|t| scene.textures[t].name == tex))
                 .unwrap_or_else(|| panic!("no material for {tex}"));
-            let expected_alpha = if mat.name.ends_with(":Transparency") {
+            // Every sea and shore sheet is a soft sheet of a blended method (`Normal`,
+            // `UVAnimate`: recorded `sR` blend).
+            let expected_alpha = if mat.name.ends_with(":Transparency")
+                || cfg!(feature = "experimental-original-port")
+            {
                 AlphaMode::Blend
             } else {
                 AlphaMode::Mask
@@ -1605,27 +1918,102 @@ mod tests {
     #[test]
     fn partial_alpha_does_not_invent_a_blend_render_method() {
         let sea = [200, 170, 180, 95].repeat(64);
-        assert_eq!(track_alpha_mode("Opaque", &sea), AlphaMode::Mask);
-        assert_eq!(track_alpha_mode("Water", &sea), AlphaMode::Mask);
-        assert_eq!(track_alpha_mode("Transparency", &sea), AlphaMode::Blend);
+        assert_eq!(track_alpha_mode("Opaque", None, &sea), AlphaMode::Mask);
+        assert_eq!(track_alpha_mode("Water", None, &sea), AlphaMode::Mask);
+        assert_eq!(track_alpha_mode("Transparency", None, &sea), AlphaMode::Blend);
         let opaque = [10, 90, 20, 255].repeat(64);
-        assert_eq!(track_alpha_mode("Transparency", &opaque), AlphaMode::Opaque);
-        assert_eq!(track_alpha_mode("Opaque", &[]), AlphaMode::Opaque);
+        assert_eq!(track_alpha_mode("Transparency", None, &opaque), AlphaMode::Opaque);
+        assert_eq!(track_alpha_mode("Opaque", None, &[]), AlphaMode::Opaque);
+        assert_eq!(
+            track_alpha_mode("S_UVAnimate", None, &sea),
+            if cfg!(feature = "experimental-original-port") { AlphaMode::Blend } else { AlphaMode::Mask }
+        );
+    }
+
+    /// The recorded `sR` blend (`{1, 2, 0, 1, 0, -1}`: `SRCALPHA`/`INVSRCALPHA`) blends a soft
+    /// sheet with the feature; cut-out textures and unblended states stay masked.
+    #[test]
+    fn recorded_blend_state_blends_soft_sheets_with_the_feature() {
+        const NORMAL: [i32; 6] = [1, 2, 0, 1, 0, -1];
+        const OPAQUE: [i32; 6] = [1, 0, 0, 1, 0, -1];
+        let on = cfg!(feature = "experimental-original-port");
+        let sea = [200, 170, 180, 95].repeat(64);
+        let blend = if on { AlphaMode::Blend } else { AlphaMode::Mask };
+        assert_eq!(track_alpha_mode("Normal", Some(NORMAL), &sea), blend);
+        assert_eq!(track_alpha_mode("UVAnimate", Some(NORMAL), &sea), blend);
+        assert_eq!(track_alpha_mode("Opaque", Some(OPAQUE), &sea), AlphaMode::Mask);
+        assert_eq!(track_alpha_mode("Normal", None, &sea), AlphaMode::Mask);
+        // Foliage: 0/255 alpha.
+        let mut leaf = [30, 90, 20, 255].repeat(32);
+        leaf.extend([0, 0, 0, 0].repeat(32));
+        assert_eq!(track_alpha_mode("Normal", Some(NORMAL), &leaf), AlphaMode::Mask);
+        assert!(translucent_sheet(&sea) && !translucent_sheet(&leaf) && !translucent_sheet(&[]));
+    }
+
+    /// `RMth` record: name, one pass, the layer definition tags, one `sR` default.
+    fn rmth_entry(name: &str, tags: &[u32], state: [i32; 6]) -> Entry {
+        let mut d = name.as_bytes().to_vec();
+        d.resize(16, 0);
+        let mut w = vec![1u32, tags.len() as u32, 1];
+        w.extend([0, tags.len() as u32, 0, 1]); // pass record
+        for &t in tags {
+            w.extend([t, 0, 0, 0]);
+        }
+        w.extend([RENDER_STATE_KEY, 0, 24, 0]);
+        w.extend(state.map(|v| v as u32));
+        d.extend(w.iter().flat_map(|x| x.to_le_bytes()));
+        Entry { tag: "RMth".into(), index: 0, count: 1, offset: 0, data: d, children: Vec::new() }
     }
 
     #[test]
-    fn reverse_twin_quads_are_detected() {
-        let quad = |idx: Vec<u32>| Mesh {
-            name: "q".into(),
-            vertices: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]
-                .map(|p| Vertex { position: p, normal: [0.0; 3], uv: [0.0; 2], color: [1.0; 4] })
-                .to_vec(),
-            indices: idx,
-            material: 0,
+    fn material_state_overrides_the_method_cull() {
+        // Tags as alps `Normal`: the sorted keys are 1, '$n', 'Rs', 'vt' (Rs = index 2).
+        let tags = [0x246e_0001, 0x7674_0001, RENDER_STATE_KEY, 1, 0x7674_0001];
+        let entries = [rmth_entry("Normal", &tags, [1, 2, 0, 1, 0, -1])];
+        let methods = render_methods(&entries);
+        let method = methods.get("Normal");
+        assert_eq!(method.unwrap().keys, vec![1, 0x246e_0001, RENDER_STATE_KEY, 0x7674_0001]);
+        // No material layer: method default, cull 1 = the view's cull mode.
+        let plain = material_render_state(&mt_record(&[]), method);
+        assert_eq!(plain, Some([1, 2, 0, 1, 0, -1]));
+        assert!(!track_material_double_sided(plain, "Normal"));
+        // `MatState` style override with cull 0 (alps mt198, sign post).
+        let post = material_render_state(&mt_record(&[(2, vec![1, 2, 0, 0, 0, u32::MAX])]), method);
+        assert!(track_material_double_sided(post, "Normal"));
+        // A 24-byte layer for another key is not a render state.
+        let other = material_render_state(&mt_record(&[(3, vec![1, 2, 0, 0, 0, u32::MAX])]), method);
+        assert_eq!(other, plain);
+        // Unknown method: the old classification.
+        assert!(track_material_double_sided(material_render_state(&mt_record(&[]), None), "Normal"));
+    }
+
+    #[test]
+    fn local_alps_sign_plates_are_culled_and_posts_are_not() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../local/game/GameData/Track");
+        let (Ok(crp), Ok(fsh), Ok(anim)) = (
+            std::fs::read(root.join("alps.crp")),
+            std::fs::read(root.join("alps.fsh")),
+            std::fs::read(root.join("animdefs.txt")),
+        ) else {
+            return;
         };
-        // alps 30 sign: pr0 (4,7,6),(4,6,5) vs pr1 (7,4,5),(7,5,6), here 0..3.
-        assert!(reverse_twins(&quad(vec![0, 3, 2, 0, 2, 1]), &quad(vec![3, 0, 1, 3, 1, 2])));
-        assert!(!reverse_twins(&quad(vec![0, 3, 2]), &quad(vec![0, 3, 2])));
+        let mut files = AssetFiles::new();
+        files.insert("alps.crp".into(), crp);
+        files.insert("alps.fsh".into(), fsh);
+        files.insert("animdefs.txt".into(), anim);
+        let scene = load(&files, "alps").unwrap();
+        let mat = |name: &str| scene.materials.iter().find(|m| m.name == name).unwrap();
+        // Article 1626 `30k_Rigid1_SGN`: back plate mt123, face plate mt126 (Normal, method
+        // default cull 1), post mt198 (NormMatState, material state cull 0).
+        assert!(!mat("mt123:Normal").double_sided);
+        assert!(!mat("mt126:Normal").double_sided);
+        assert!(mat("mt198:NormMatState").double_sided);
+        // Bushes (FakeSort with a cull-0 state) stay visible from both sides; FakeSort
+        // trees without one are culled.
+        assert!(mat("mt161:FakeSort").double_sided);
+        assert!(!mat("mt7:FakeSort").double_sided);
+        assert_eq!(scene.materials.iter().filter(|m| m.double_sided).count(), 51);
     }
 
     #[test]
@@ -1682,15 +2070,18 @@ mod tests {
             let elevation = sun[1].atan2(sun[0].hypot(sun[2])).to_degrees();
             assert!((40.0..45.0).contains(&elevation), "sun elevation {elevation}");
         }
-        // Prelit `df` colours reach the vertices (pr channel kind 3). Skidpad's
-        // colours are almost all white; only 90 entries are shaded.
+        // Vertex colours: `df` words (pr channel kind 3) or the `LayerAmbient` constant.
+        // Skidpad's `df` words are white where they are drawn; its 90 shaded entries
+        // belong to `LayerAmbient` materials (flag 0x10), which take 0xffffffff with
+        // `experimental-original-port` (the default keeps `df`).
         let colors: Vec<[f32; 4]> = scene
             .meshes
             .iter()
             .flat_map(|m| m.vertices.iter().map(|v| v.color))
             .collect();
         let shaded = colors.iter().filter(|c| c[..3] != [1.0; 3]).count();
-        assert!((60..1000).contains(&shaded), "{shaded} of {} shaded", colors.len());
+        let expected = if cfg!(feature = "experimental-original-port") { 0 } else { 90 };
+        assert_eq!(shaded, expected, "{shaded} of {} shaded", colors.len());
         assert!(scene.materials.iter().all(|m| m.prelit));
         assert_eq!(scene.meshes.len(), 180);
         assert_eq!(scene.prop_articles.len(), 70);
@@ -2025,3 +2416,4 @@ mod tests {
         }
     }
 }
+
