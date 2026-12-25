@@ -50,6 +50,7 @@ iterations/**/tests/fixtures/car-reset-*.tsv
 iterations/**/tests/fixtures/career-*-trn.tsv
 iterations/**/tests/fixtures/career-*-car.tsv
 iterations/**/tests/fixtures/car-deform-cars.tsv
+iterations/**/tests/fixtures/scenery-anim-tracks.tsv
 iterations/**/tests/fixtures/car-env-map-tracks.tsv
 iterations/**/tests/fixtures/car-light-tracks.tsv
 iterations/**/tests/fixtures/car-draw-cars.tsv
