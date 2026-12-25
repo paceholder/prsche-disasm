@@ -37,6 +37,11 @@ run replay-ai-query.py --out "$OUT/ai-track-query.tsv"
 run replay-ai-ais.py --out "$OUT/ai-ais.tsv"
 run replay-ai-planner.py --out "$OUT/ai-planner.tsv"
 run replay-ai-loop.py --out "$OUT/ai-loop.tsv"
+run replay-career-progress.py --table "$GAME_DIR/FEData/Data/nfs5.trn" --seeds 1,2,3 --out "$OUT/career-progress-trn.tsv"
+run replay-career-garage.py --data "$GAME_DIR" --out "$OUT/career-garage-car.tsv"
+run replay-career-parts.py --data "$GAME_DIR" --out "$OUT/career-parts-car.tsv"
+run replay-career-market.py --data "$GAME_DIR" --out "$OUT/career-market-car.tsv"   # ~12 min
+run replay-career-save.py --data "$GAME_DIR" --out "$OUT/career-save-car.tsv"
 
 # Road support: dump the type-1 support polygons with the Rust loader, then record the original.
 # Needs a Rust toolchain (cargo) on PATH.
