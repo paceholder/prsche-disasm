@@ -86,6 +86,12 @@ pub struct SkyWeather {
 
 /// `0x45a560` index search and weight: the keys `(i, next)` around `node`
 /// and `w` such that a field is `w·key[i] + (1 − w)·key[next]`.
+///
+/// The original keeps the pair in a cursor and searches only on a miss; for non-decreasing
+/// key nodes the fresh search here picks the same pair (recorded on the upstream run 875 grid
+/// with every start index, `tests/original_weather_keys.rs`). The weight is computed in f32;
+/// the original computes `1 − d/span` at x87 double precision and rounds once (C3, within
+/// the test's tolerance, not changed: precision only).
 pub fn key_pair(nodes: &[i32], node: i32, node_count: i32) -> (usize, usize, f32) {
     let n = nodes.len();
     if n == 0 {
@@ -118,9 +124,8 @@ pub fn key_pair(nodes: &[i32], node: i32, node_count: i32) -> (usize, usize, f32
     };
     let span = wrap(nodes[next] - nodes[i]);
     let d = wrap(node - nodes[i]);
-    if span == 0 {
-        return (i, next, 1.0);
-    }
+    // A span that wraps to 0 (two keys a whole lap apart) divides by zero as the original
+    // does: ±inf, or NaN for `d == 0` (recorded, `tests/original_weather_keys.rs`).
     (i, next, 1.0 - d as f32 / span as f32)
 }
 

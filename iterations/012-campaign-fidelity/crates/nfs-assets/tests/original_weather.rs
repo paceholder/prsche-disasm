@@ -57,3 +57,21 @@ fn autobahn_rains_from_the_start() {
     // Clear colour: the sky fog colour (record flag +4).
     assert!(w.clear_record(3).use_fog_color);
 }
+
+/// Lightning colour map `ltmp` of 0x45cb80 (gated port): Autobahn's sky FSH has the 7×7 map,
+/// Alps has none (all 0xff).
+#[cfg(feature = "experimental-original-port")]
+#[test]
+fn lightning_map_from_the_sky_fsh() {
+    let (Some(autobahn), Some(alps)) = (sky("Autobahn.fsh"), sky("Alps.fsh")) else {
+        eprintln!("skipped: no local/game");
+        return;
+    };
+    use nfs_assets::lightning::lightning_map;
+    let m = lightning_map(&autobahn);
+    // Texels 0, 1 and 24 (the centre) of the file: 0xff000000, 0xff485464, 0xff8ca9d7.
+    assert_eq!(m[0], [0xff, 0, 0, 0]);
+    assert_eq!(m[1], [0xff, 0x48, 0x54, 0x64]);
+    assert_eq!(m[24], [0xff, 0x8c, 0xa9, 0xd7]);
+    assert_eq!(lightning_map(&alps), [[0xff; 4]; 49]);
+}

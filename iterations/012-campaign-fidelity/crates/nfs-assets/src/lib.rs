@@ -11,7 +11,10 @@ pub mod cockpit;
 pub mod collision_box;
 pub mod lights;
 pub mod particles;
+#[cfg(feature = "experimental-original-port")]
+pub mod lightning;
 pub mod precipitation;
+pub mod screen_drops;
 pub mod skid_feed;
 pub mod skid_marks;
 pub mod sparks;

@@ -15,8 +15,10 @@ use crate::particles::ParticleRandom;
 pub const MAX_PARTICLES: usize = 401;
 
 /// The generator `0x538040` (multi-word add-with-carry; `0x5561d0` = low 16 bits / 65536).
-/// State as in the data section (`[0x5de910..0x5de924]`); the seeding call `0x538110` from
-/// render init is not replayed (approximation A280).
+/// `Default` is the data-section state (`[0x5de910..0x5de924]` = `GameRand_Seed(0)`); render
+/// init applies [`GameRandom::render_init`] (0x44f240). The state the original enters render
+/// init with is seeded from the clock at the opponent pick and moved by front-end draws
+/// (`docs/re/weather.md` §5a); the port enters it from the data-section state (A280).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GameRandom {
     s: [u32; 6],
@@ -37,6 +39,31 @@ impl GameRandom {
     /// The six words `[0x5de910..0x5de924]`.
     pub fn state(&self) -> [u32; 6] {
         self.s
+    }
+
+    /// `GameRand_Seed` 0x538110: every word is the seed plus a constant.
+    pub fn seeded(seed: u32) -> Self {
+        let k = [0xf22d_0e56u32, 0x8831_26e9, 0xc624_dd2f, 0x0702_c49c, 0x9e35_3f7d, 0x6fdf_3b64];
+        Self { s: k.map(|c| seed.wrapping_add(c)) }
+    }
+
+    /// `0x44f240` at render init: `s = next()`, seed 0x3039, 267 gradients
+    /// `f32((u·2^-32 − 0.5)·2)` (0x619804) and the 4096-word permutation (0x619c30, identity
+    /// shuffled from slot 4095 down to 0 with `j = draw & 0xfff`), then seed `s`. Recorded
+    /// (`tests/original_render_init_seed.rs`). Returns the two tables.
+    pub fn render_init(&mut self) -> (Vec<f32>, Vec<u16>) {
+        let saved = self.next_raw();
+        *self = Self::seeded(0x3039);
+        // [0x5b3ca4] = 2.3283064e-10 (f32), x87 at 53 bits then one f32 store.
+        let scale = 2.328_306_4e-10f32 as f64;
+        let gradients = (0..267).map(|_| (((self.next_raw() as f64) * scale - 0.5) * 2.0) as f32).collect();
+        let mut permutation: Vec<u16> = (0..4096u16).collect();
+        for i in (0..4096).rev() {
+            let j = (self.next_raw() & 0xfff) as usize;
+            permutation.swap(i, j);
+        }
+        *self = Self::seeded(saved);
+        (gradients, permutation)
     }
 
     /// `0x538040`: `s5 += 1`, then each word adds the next one plus carry; returns `s0`.
@@ -216,9 +243,15 @@ impl Precipitation {
         self.last_sine = 0.0;
     }
 
-    /// `round(intensity · count − 0.5)`, below 3 none.
+    /// `round(intensity · count − 0.5)`, below 3 none (0x459260, 0x4567d0). The original
+    /// compares with `fcom` and skips on equal *or unordered*: a NaN sample (or a NaN cached
+    /// value) keeps the cached target (recorded, `tests/original_precipitation_init.rs`).
+    /// The count rounds `intensity·count` to f32 before the `− 0.5`; the original rounds once
+    /// after it. Over every f32 intensity in [0, 1] and the counts 60/140/220/300 the two
+    /// differ only for count 60 at `f32(1/60)` (0 against 1), which the `< 3` rule makes 0
+    /// in both: precision only, not changed.
     fn set_intensity(&mut self, intensity: f32) {
-        if self.intensity != intensity {
+        if self.intensity < intensity || self.intensity > intensity {
             self.intensity = intensity;
             let t = (intensity * self.config.count - 0.5).round_ties_even() as i32;
             self.target = if t < 3 { 0 } else { (t as usize).min(MAX_PARTICLES) };
@@ -251,9 +284,9 @@ impl Precipitation {
         }
     }
 
-    /// `0x459260`: fill the box at the intensity of the start.
+    /// `0x459260`: fill the box at the intensity of the start. The cached intensity is the
+    /// one of the constructor (0), so a start intensity of 0 keeps the target 0.
     pub fn fill(&mut self, intensity: f32, random: &mut ParticleRandom, game_random: &mut GameRandom) {
-        self.intensity = f32::NAN;
         self.refill(intensity, random, game_random);
     }
 
@@ -445,6 +478,26 @@ impl Precipitation {
             let intensity = self.intensity;
             self.refill(intensity, random, game_random);
         }
+    }
+
+    /// Flutter phases (`+0x8534`).
+    pub fn phases(&self) -> [i32; 8] {
+        self.phases
+    }
+
+    /// The 128-entry flutter sine table (`+0x8658`).
+    pub fn sine_table(&self) -> &[f32; 128] {
+        &self.sine
+    }
+
+    /// Slots in use (`+4`) and the target count (`+8`).
+    pub fn counts(&self) -> (usize, usize) {
+        (self.count, self.target)
+    }
+
+    /// Active flag (`+0x83a0 + i`) and camera-space position (`+0xc + 0x30·i`) of slot `i`.
+    pub fn slot(&self, i: usize) -> (bool, [f32; 3]) {
+        (self.active[i], self.positions[i])
     }
 
     pub fn live(&self) -> usize {

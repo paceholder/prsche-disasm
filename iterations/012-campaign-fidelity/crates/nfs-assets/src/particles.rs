@@ -184,6 +184,16 @@ impl ParticleRandom {
         Self { state, mult }
     }
 
+    /// A generator in the given state (`[0x5ceae0]`) with the given multiplier (`[0x5ceae4]`).
+    pub fn from_state(state: u32, mult: u32) -> Self {
+        Self { state, mult }
+    }
+
+    /// The state word `[0x5ceae0]`.
+    pub fn state(&self) -> u32 {
+        self.state
+    }
+
     /// The raw 16-bit draw.
     pub fn next_raw(&mut self) -> u32 {
         let p = self.state.wrapping_mul(self.mult);

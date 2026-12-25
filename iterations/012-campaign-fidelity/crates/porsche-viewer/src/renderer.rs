@@ -537,18 +537,25 @@ impl SkyAnim {
         SkyAnim { map: multi, angle: dome.map_or(0.0, |d| d.angle), grid: None, start: None, last_step: None }
     }
 
-    /// One drawn frame at wall time `now` (seconds): the camera eye in original axes, the
-    /// weather blend; the grid is built on the first frame from the shared generator (the
-    /// original builds it with the sky; its stream position differs, A194).
-    fn frame(&mut self, now: f64, eye: [f32; 3], blend: f32, random: &mut nfs_assets::precipitation::GameRandom) {
+    /// Build the grid (once) from the shared generator: the map objects' sprite records draw
+    /// 2 numbers each, 200 per map (0x45dd90), then the grid set-up.
+    fn build(&mut self, random: &mut nfs_assets::precipitation::GameRandom) {
         let Some(map) = &self.map else { return };
-        let grid = self.grid.get_or_insert_with(|| {
-            // The map objects' sprite records draw 2 numbers each, 200 per map (0x45dd90).
+        self.grid.get_or_insert_with(|| {
             for _ in 0..map.maps.iter().filter(|m| !m.eq_ignore_ascii_case("none")).count() * 400 {
                 random.unit();
             }
             nfs_formats::SkyGridAnim::new(map, map.drawn_layers(), &mut || random.unit())
         });
+    }
+
+    /// One drawn frame at wall time `now` (seconds): the camera eye in original axes, the
+    /// weather blend; the grid is built on the first frame (or earlier, before the weather
+    /// systems) from the shared generator, right after the render-init seeding as in the
+    /// original; its per-frame stream position still differs (A194).
+    fn frame(&mut self, now: f64, eye: [f32; 3], blend: f32, random: &mut nfs_assets::precipitation::GameRandom) {
+        self.build(random);
+        let (Some(_), Some(grid)) = (&self.map, &mut self.grid) else { return };
         let start = *self.start.get_or_insert(now);
         // g_SchedStep [0x606ac4]: 64 steps per second of the engine clock.
         let step = ((now - start) * 64.0).floor() as i32;
@@ -1303,6 +1310,9 @@ pub struct Renderer {
     /// 64 Hz clock and the generator 0x538040 they draw phases and gusts from.
     precipitation: Vec<nfs_assets::precipitation::Precipitation>,
     precipitation_filled: bool,
+    /// Windscreen drop object of the weather manager (`[0x627e08]+0xc`); only its render-init
+    /// reset runs (generator draws), no update or draw (A283).
+    screen_drops: Option<nfs_assets::screen_drops::ScreenDrops>,
     weather_clock: nfs_assets::particles::ParticleClock,
     game_random: nfs_assets::precipitation::GameRandom,
     particle_clock: nfs_assets::particles::ParticleClock,
@@ -2493,8 +2503,16 @@ impl Renderer {
             weather_node: 0,
             precipitation: Vec::new(),
             precipitation_filled: false,
+            screen_drops: None,
             weather_clock: Default::default(),
-            game_random: Default::default(),
+            game_random: {
+                // Render init 0x468fb0 → 0x44f240 (recorded): the generator is re-seeded with its
+                // own next draw before the sky and weather systems draw from it. The state it
+                // enters with is the data-section one (A280: the original's is clock-seeded).
+                let mut g = nfs_assets::precipitation::GameRandom::default();
+                g.render_init();
+                g
+            },
             particle_clock: Default::default(),
             particle_defs: Vec::new(),
             car_particles: None,
@@ -4620,6 +4638,11 @@ impl Renderer {
         }
         // 0x459020: snow takes the snow key (0x45cfd0), rain the rain key (0x45d000).
         if self.precipitation.is_empty() {
+            // Render init order (0x468fb0): the sky manager (0x45dbd0) draws before the
+            // weather systems (0x458b80, 0x459260).
+            if let Some(sky) = &mut self.sky {
+                sky.anim.build(&mut self.game_random);
+            }
             let g = &mut self.game_random;
             self.precipitation = vec![Precipitation::new(SNOW, g), Precipitation::new(RAIN, g)];
         }
@@ -4627,11 +4650,21 @@ impl Renderer {
         let pose = self.precipitation_pose();
         let random = &mut self.particle_manager.random;
         if !self.precipitation_filled {
-            // 0x459260 at render init.
+            // 0x459260 at render init: it reads the sky manager's node `+0x50`, which
+            // SkyManager_Ctor 0x45d800 clears and no frame has set yet, so the boxes fill at
+            // the weather of node 0, not the camera's (read, not recorded).
             self.precipitation_filled = true;
-            for (s, i) in self.precipitation.iter_mut().zip(intensities) {
+            let start = w.at(0, n);
+            for (s, i) in self.precipitation.iter_mut().zip([start.snow, start.rain]) {
                 s.fill(i, random, &mut self.game_random);
             }
+            // 0x459260 ends with the windscreen drop reset 0x4581a0(rain, snow) on the drop
+            // object of 0x4577a0 (render-init quad of 0x458c90): 2 unit draws per drop. The
+            // drops are not updated or drawn (A283).
+            let drops = self
+                .screen_drops
+                .get_or_insert_with(|| nfs_assets::screen_drops::ScreenDrops::new(nfs_assets::screen_drops::RENDER_INIT_QUAD));
+            drops.reset(start.rain, start.snow, &mut self.game_random);
         }
         let ticks = self.weather_clock.advance(dt);
         for (s, i) in self.precipitation.iter_mut().zip(intensities) {
