@@ -7,10 +7,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   anchorBox, parseHudFiles, selectConfig, carGauges, speedoUnits, tachUnits, needleAngle,
-  needleQuad, dialCentre, SLOT, formatTicks, gearText, accentColor, mapZoom, markerScale,
+  needleQuad, dialCentre, SLOT, formatTicks, gearText, accentColor, mapZoom, markerScale, mapView,
   parseCourseMap, mapTransform, damageColor, DAMAGE_UNDAMAGED, DAMAGE_RAMP, damageLevel, damageDraws,
   mirrorY, DAMAGE_PARTS, gaugePacks, countdownState, countdownDraws, wedgePoints, hudElementsVisible,
+  DISPLAY_OPTIONS, OPTION_NAMES, configOptions, hudKey, HUD_KEYS, translucencyAlpha, hudPreviewDraws,
+  digitalSpeedText, digitalRpmText, textDamageValues, textDamagePercent, textDamageRowY, textDamageBars,
+  wrongWayBlink, wrongWayLines, mirrorFrameQuads, tachFactor,
 } from "./race-hud-core.js";
+import { HudOptions } from "./hud-options.js";
 
 const gameDir = process.env.NFS5_GAME_DIR
   ?? fileURLToPath(new URL("../../../local/game/", import.meta.url));
@@ -43,11 +47,11 @@ test("needle table: start angle at the last unit, clockwise with the value (VA 0
 });
 
 test("dial values (VA 0x42e840, 0x42f660)", () => {
-  assert.equal(speedoUnits(10), 36);
+  assert.equal(speedoUnits(10), 35); // 10 · 3.5999999 = 35.999999, truncated (recorded)
   assert.equal(speedoUnits(27.8), 100);
   assert.equal(speedoUnits(27.8, 1), 62);
   assert.equal(tachUnits(0, 6500), 75); // idle floor 750 rpm
-  assert.equal(tachUnits(6500, 6500), 650);
+  assert.equal(tachUnits(6500, 6500), 649); // 6500 · f32(5750/6500) + 750 = 6499.9998 (recorded)
   assert.equal(tachUnits(3000, 6000), 337);
   assert.deepEqual(gaugePacks(false, 0), { speedFace: "speedK", speedNeedle: "needle2", tachFace: "tach", tachNeedle: "needle", backing: "circletach" });
   assert.equal(gaugePacks(true, 1).speedFace, "speedMN");
@@ -194,4 +198,219 @@ test("HUD car colours are the cars' paint, with a palette for cars without one (
   assert.equal(carHudColour(colours, 2), FALLBACK_CAR_COLOURS[2]);
   assert.equal(carHudColour(null, 9), FALLBACK_CAR_COLOURS[1]);
   assert.equal(carHudColour([0xff112233], 0), 0x112233); // alpha is dropped
+});
+
+test("display options: accessor lists in value order (VA 0x4e4f70, lists 0x5b6c48..)", () => {
+  const by = Object.fromEntries(DISPLAY_OPTIONS.map(e => [e.accessor, e]));
+  assert.deepEqual(by["Display.ScreenLayout"].strings, [1824, 1825, 1826, 1827]);
+  assert.deepEqual(by["Display.Damage"].strings, [1500, 1805, 1806, 1807]); // off, car icon, bar graph, percentages
+  assert.deepEqual(by["Display.Map"].strings, [1500, 1808, 1809, 1830]); // off, rotating, static, radar
+  assert.deepEqual(by["Display.Translucency"].strings, [1501, 1500]); // value 0 = "on"
+  for (const e of DISPLAY_OPTIONS) if (e.option) assert.ok(OPTION_NAMES.includes(e.option), e.option);
+  assert.equal(translucencyAlpha(0), 0x80);
+  assert.equal(translucencyAlpha(1), 0);
+});
+
+test("in-race HUD keys (VA 0x4273b0, 0x427550, 0x427360, 0x426740, 0x427600, 0x427630, 0x4275d0)", () => {
+  assert.equal(HUD_KEYS.F5, "toggleHud");
+  assert.equal(HUD_KEYS.Digit1, undefined); // I_CYCLEHUD: predicate 0x427ac0 is always false
+  const s0 = { shown: true, map: 1, mapScale: 0, rearViewMirror: 1, savedMap: null, alpha: 0x80 };
+  let s = hudKey(s0, "cycleMap");
+  assert.equal(s.map, 3);
+  s = hudKey(s, "cycleMap");
+  assert.equal(s.map, 2);
+  s = hudKey(s, "cycleMap");
+  assert.equal(s.map, 1);
+  assert.equal(hudKey(s0, "zoomIn").mapScale, 2); // 0 -> 2
+  assert.equal(hudKey({ ...s0, mapScale: 4 }, "zoomIn").mapScale, 4);
+  assert.equal(hudKey({ ...s0, mapScale: 2 }, "zoomOut").mapScale, 1);
+  assert.equal(hudKey({ ...s0, mapScale: 1 }, "zoomOut").mapScale, 1);
+  const off = hudKey({ ...s0, map: 3 }, "toggleMap");
+  assert.equal(off.map, 0);
+  assert.equal(hudKey(off, "toggleMap").map, 3); // restored
+  assert.equal(hudKey({ ...s0, map: 0 }, "toggleMap").map, 1); // nothing saved -> rotating
+  assert.equal(hudKey(s0, "toggleMirror").rearViewMirror, 0);
+  assert.equal(hudKey({ ...s0, rearViewMirror: 0, shown: false }, "toggleMirror").rearViewMirror, 0);
+  assert.equal(hudKey(s0, "translucency").alpha, 0);
+  const hidden = hudKey(s0, "toggleHud");
+  assert.deepEqual([hidden.shown, hidden.map, hidden.rearViewMirror], [false, 0, 0]);
+  const back = hudKey(hidden, "toggleHud");
+  assert.deepEqual([back.shown, back.map, back.rearViewMirror], [true, 1, 1]);
+});
+
+test("shipped configs 1-4: what each draws (data nfs5-2.hud)", { skip: !hasGame }, () => {
+  const records = parseHudFiles(read("FEData/Data/nfs5-1.hud"), read("FEData/Data/nfs5-2.hud"));
+  const pick = i => { const o = configOptions(records, i); return [o.speedometer, o.tachometer, o.damageDisplay, o.map, o.opponentList, o.rearViewMirror, o.gear, o.translucency]; };
+  assert.deepEqual(pick(0), [2, 2, 1, 1, 1, 1, 1, 0]); // dials, car icon, rotating map, list, mirror
+  assert.deepEqual(pick(1), [2, 2, 3, 3, 1, 1, 1, 0]); // percentages, radar
+  assert.deepEqual(pick(2), [2, 2, 2, 1, 2, 0, 1, 1]); // bar graph, time gaps, no mirror, no boxes
+  assert.deepEqual(pick(3), [1, 1, 0, 1, 0, 0, 0, 1]); // digital speed and rpm only
+  const c3 = selectConfig(records, 3, 640, 480);
+  assert.equal(c3.translucency, 0);
+  const edited = selectConfig(records, 0, 640, 480, { damageDisplay: 3, translucency: 1 });
+  assert.equal(edited.options.damageDisplay, 3);
+  assert.equal(edited.translucency, 0);
+  // Preview (0x4cb970): road picture, then the elements of Config 1 at 640x480.
+  const p = hudPreviewDraws(selectConfig(records, 0, 640, 480), 640, 480, () => [10, 10]);
+  assert.deepEqual(p.map(d => d.shape), [0, 3, 4, 6, 7, 10, 11, 14, 13]);
+  const mirror = p.find(d => d.shape === 7);
+  assert.ok(Math.abs(mirror.x - 185 / 640 * 240) < 0.5 && mirror.y === 0);
+});
+
+test("HudOptions: per-config edits and layout persist", () => {
+  const mem = new Map();
+  const storage = { getItem: k => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) };
+  const opts = new HudOptions(storage);
+  const str = id => `s${id}`;
+  const layout = opts.accessor("Display.ScreenLayout", str);
+  assert.equal(layout.text(), "s1824");
+  layout.select(2);
+  opts.accessor("Display.Gear", str).select(0);
+  assert.deepEqual(opts.overrides(2), { gear: 0 });
+  assert.equal(opts.overrides(0), null);
+  const again = new HudOptions(storage);
+  assert.equal(again.layout, 2);
+  assert.deepEqual(again.overrides(2), { gear: 0 });
+  assert.equal(again.accessor("Display.Nope", str), null);
+});
+
+test("digital speed and rpm (VA 0x42e570, 0x42f740)", () => {
+  assert.equal(digitalSpeedText(0.5), "000");
+  assert.equal(digitalSpeedText(1.5), "005");
+  assert.equal(digitalSpeedText(10), "035");
+  assert.equal(digitalSpeedText(50), "179"); // 179.999995 (recorded, replay-hud-gauges.py)
+  assert.equal(digitalSpeedText(50, 1), "111");
+  assert.equal(digitalRpmText(0.4), "0000");
+  assert.equal(digitalRpmText(7), "0007");
+  assert.equal(digitalRpmText(850.9), "0850");
+  assert.equal(digitalRpmText(6500), "6500");
+});
+
+test("text damage rows (VA 0x430150, 0x4938a0, 0x493960, 0x493c90, 0x493bc0)", () => {
+  const zones = [10, 30, 50, 0, 0, 0, 0, 0, 30];
+  // drivetrain = zone 1 (no parts), steering (z0 + z2) / 2, body sum / 12, handling 0 (no parts)
+  assert.deepEqual(textDamageValues(zones), [30, 30, 10, 0]);
+  assert.equal(textDamagePercent(0), "0%");
+  assert.equal(textDamagePercent(42), "42%");
+  const box = { x: 0, y: 0, w: 124, h: 100 };
+  assert.deepEqual([0, 1, 2, 3, 4].map(i => textDamageRowY(box, i)), [0, 20, 40, 60, 80]);
+  const bars = textDamageBars(box, 1, 25, 5, 10, 3, 0xffd70a0f, 0xc8a58c0a);
+  assert.deepEqual(bars, [
+    { x: 5, y: 34, w: 28, h: 3, color: 0xffd70a0f },
+    { x: 33, y: 34, w: 86, h: 3, color: 0xc8a58c0a },
+  ]);
+  assert.equal(textDamageBars(box, 0, 100, 5, 10, 3, 1, 2).length, 1);
+});
+
+test("wrong way: blink and corner brackets (VA 0x436f70, 0x437360)", () => {
+  let b = wrongWayBlink(null, 1000); // first update after the start: the long gap hides it
+  assert.equal(b.visible, false);
+  b = wrongWayBlink(b, 1032);
+  assert.equal(b.visible, false); // 32 steps: not more than 0x20 yet
+  b = wrongWayBlink(b, 1033);
+  assert.equal(b.visible, true);
+  b = wrongWayBlink(b, 1033 + 64);
+  assert.equal(b.visible, true);
+  b = wrongWayBlink(b, 1033 + 65);
+  assert.equal(b.visible, false);
+  const g = wrongWayLines(640, 480, 100, 12);
+  assert.deepEqual([g.textX, g.textY], [270, 240]);
+  assert.deepEqual(g.lines[0], [265, 235, 270, 235]);
+  assert.deepEqual(g.lines[7], [375, 257, 375, 252]);
+});
+
+test("race-hud.js and hud-options.js load as modules", async () => {
+  const m = await import("./race-hud.js");
+  assert.equal(typeof m.RaceHud, "function");
+});
+
+test("rear-view mirror slot and bevel frame (VA 0x42c510, 0x435a20)", { skip: !hasGame }, () => {
+  const records = parseHudFiles(read("FEData/Data/nfs5-1.hud"), read("FEData/Data/nfs5-2.hud"));
+  // Config 1 at 800x600: 240x84 centred at the top (race-hud-chase.png: x 280..520 at 800 px).
+  assert.deepEqual(selectConfig(records, 0, 800, 600).slots[10], { x: 280, y: 0, w: 240, h: 84 });
+  const q = mirrorFrameQuads(280, 0, 240, 84, 4);
+  assert.deepEqual(q.map(x => x.side), ["top", "right", "bottom", "left"]);
+  assert.deepEqual(q[0].pts, [[276, -4], [524, -4], [520, 0], [280, 0]]);
+  assert.equal(q[0].outer, 0x05ffffff);
+  assert.equal(q[1].outer, 0x4c000000);
+});
+
+// Recorded gauge values: nfs5.exe 0x42e840 / 0x42e570 (speedometer needle and digital text),
+// 0x42f501..0x42f532 + 0x42f660 / 0x42f740 (tachometer factor, needle, digital text) executed in
+// Unicorn on synthetic inputs (scripts/research/replay-hud-gauges.py). Bit for bit.
+test("gauge values match the original recording (0x42e840, 0x42e570, 0x42f660, 0x42f740)", () => {
+  const text = readFileSync(
+    fileURLToPath(new URL("../crates/nfs-assets/tests/fixtures/hud-gauges.tsv", import.meta.url)),
+    "utf8",
+  );
+  const f32bits = h => new Float32Array(new Uint32Array([parseInt(h, 16)]).buffer)[0];
+  const counts = {};
+  for (const line of text.split("\n")) {
+    if (!line || line.startsWith("#") || line.startsWith("kind\t")) continue;
+    const [kind, a, b, out] = line.split("\t");
+    counts[kind] = (counts[kind] ?? 0) + 1;
+    if (kind === "speedo") {
+      const [needle, label, digits] = out.split("|");
+      const s = f32bits(a), units = Number(b);
+      assert.equal(speedoUnits(s, units), Number(needle), `needle ${s} units ${units}`);
+      assert.equal(digitalSpeedText(s, units), digits, `text ${s} units ${units}`);
+      assert.equal(Number(label), units ? 20 : 11);
+    } else if (kind === "tach_k") {
+      assert.equal(tachFactor(Number(a)), f32bits(out), `tach factor ${a}`);
+    } else if (kind === "tach") {
+      const [needle, label, digits] = out.split("|");
+      const rpm = f32bits(a), redline = Number(b);
+      assert.equal(tachUnits(rpm, redline), Number(needle), `tach ${rpm} redline ${redline}`);
+      assert.equal(digitalRpmText(rpm), digits, `rpm text ${rpm}`);
+      assert.equal(Number(label), 18144);
+    }
+  }
+  assert.ok(counts.speedo > 1000 && counts.tach > 900 && counts.tach_k === 14, JSON.stringify(counts));
+});
+
+test("position list colour follows the grid slot, not the rank (list, map markers and paint share one index)", async () => {
+  const { standingsRows, carHudColour } = await import("./race-hud-core.js");
+  const colours = [0x111111, 0x222222, 0x333333];
+  const json = JSON.stringify([
+    { name: "B", slot: 2, rank: 1 }, { name: "P", slot: 0, rank: 2, player: true }, { name: "A", slot: 1, rank: 3 }]);
+  const rows = standingsRows(json);
+  assert.deepEqual(rows.map(r => carHudColour(colours, r.slot)), [0x333333, 0x111111, 0x222222]);
+});
+
+// Map modes [VA 0x433440, 0x433690, 0x433110]: MAP 3 (radar, Config 2's default) turns with the
+// player's track node, draws no track outline and true-size markers; the earlier port drew it
+// north up with the outline at 5 m half extent, so the car sat metres off a line that crossed the
+// box at the road's world angle (user playtest 2026-12-26).
+test("map view: rotating, static and radar modes", () => {
+  const box = { x: 0, y: 0, w: 120, h: 120 };
+  const deg = Math.PI / 180;
+  const road = [Math.sin(60 * deg), Math.cos(60 * deg)]; // road heading 60 deg from +z towards +x
+  const player = [100, 50, Math.sin(70 * deg), Math.cos(70 * deg)]; // 10 deg off the road
+  const rot = mapView(1, 0, player, null, road);
+  assert.ok(Math.abs(rot.up - 70 * deg) < 1e-9);
+  assert.equal(rot.drawTrack, true);
+  assert.equal(rot.k, 20);
+  const stat = mapView(2, 0, player, null, road);
+  assert.equal(stat.up, 0);
+  assert.equal(stat.Z, 185);
+  assert.equal(stat.drawTrack, true);
+  const radar = mapView(3, 0, player, null, road);
+  assert.equal(radar.Z, 5);
+  assert.equal(radar.k, 1);
+  assert.equal(radar.drawTrack, false); // Draw3D skips the outline when MAP == 3
+  assert.ok(Math.abs(radar.up - 60 * deg) < 1e-9);
+  // A point 3 m ahead along the road is straight above the centred player.
+  const tf = mapTransform(box, radar.cx, radar.cz, radar.Z, radar.up, true);
+  const [px, py] = tf(player[0], player[1]);
+  const [ax, ay] = tf(player[0] + 3 * road[0], player[1] + 3 * road[1]);
+  assert.ok(Math.abs(px - 60) < 1e-9 && Math.abs(py - 60) < 1e-9);
+  assert.ok(Math.abs(ax - 60) < 1e-9);
+  assert.ok(Math.abs(ay - (60 - 3 * 12)) < 1e-9); // 12 px per metre at Z = 5
+  // No node graph: the radar stays north up.
+  assert.equal(mapView(3, 0, player, null, null).up, 0);
+  assert.equal(mapView(3, 0, player, null, []).up, 0);
+  // Whole track (Z 600) uses the bounding box, north up; not in radar.
+  const whole = mapView(1, 4, player, { cx: 5, cz: 6, ext: 1000 }, road);
+  assert.deepEqual([whole.cx, whole.cz, whole.Z, whole.up, whole.k], [5, 6, 700, 0, 60]);
+  assert.equal(mapView(3, 4, player, { cx: 5, cz: 6, ext: 1000 }, road).Z, 20);
 });

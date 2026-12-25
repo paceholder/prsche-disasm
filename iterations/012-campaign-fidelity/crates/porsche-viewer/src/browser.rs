@@ -793,6 +793,16 @@ impl BrowserViewer {
             .unwrap_or_default()
     }
 
+    /// Radar map (MAP 3) up direction: forward `x, z` of the player's track node
+    /// (`HTrackMap_SetupView` 0x433440); empty without a node graph or without
+    /// `experimental-original-port`.
+    pub fn get_map_road_forward(&self) -> Vec<f32> {
+        self.renderer
+            .as_ref()
+            .map(|r| r.get_map_road_forward())
+            .unwrap_or_default()
+    }
+
     /// SIM redline RPM of the loaded car.
     pub fn get_car_redline_rpm(&self) -> f32 {
         self.renderer
@@ -982,6 +992,14 @@ impl BrowserViewer {
             .as_ref()
             .map(|r| r.get_best_lap_time())
             .unwrap_or(0.0)
+    }
+
+    /// Rear-view mirror box (HUD slot S10) in canvas pixels; a width or height of 0 turns the
+    /// mirror off (`HRearview` 0x42c510, `docs/re/hud.md`).
+    pub fn set_rear_view(&mut self, x: u32, y: u32, width: u32, height: u32) {
+        if let Some(r) = self.renderer.as_mut() {
+            r.set_rear_view(Some([x, y, width, height]));
+        }
     }
 
     pub fn is_wrong_way(&self) -> bool {
