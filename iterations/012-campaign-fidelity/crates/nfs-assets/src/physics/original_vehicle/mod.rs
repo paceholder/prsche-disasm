@@ -51,8 +51,8 @@ pub mod tyre;
 pub use attitude::{wheel_ground_and_attitude, WheelGround};
 pub use car::{
     car_alignment_noise, car_damage_aero, car_damage_brakes, car_damage_engine, car_damage_gearbox,
-    car_damage_tyres, car_part_wear_apply, car_race_init_parts, DamageHelpers, DamagePart, OriginalCar, OriginalGlobals,
-    OriginalWheel, TrackFields,
+    car_damage_tyres, car_part_wear_apply, car_race_init_parts, race_final_damage, DamageHelpers, DamagePart, OriginalCar, OriginalGlobals,
+    OriginalWheel, RaceDamage, TrackFields,
 };
 pub use controls::{apply_controls, gear_request, read_inputs, ControlsCar, ControlsEnv};
 pub use driver::{input_word, CarSetup, OriginalVehicle, StepClock, VehicleModel};
@@ -61,6 +61,6 @@ pub use ground::{
     ground_contact_tick, FlatGround, GroundAdapter, GroundHit, GroundQuery, RoadGround,
 };
 pub use locate::{track_locate, BodyLocator};
-pub use sim::{derive, derive_with_parts, load_part_records, CarSpecs, LoadedParts, RacePart, Tuning};
+pub use sim::{derive, derive_with_parts, load_part_records, CarSpecs, LoadedParts, RacePart, Tuning, FE_TUNING_KEYS};
 pub use step::{scheduler_step, step_64hz, GroundContact, Inputs, Phase, StepQueue};
 pub use tyre::{grip_limits, tyre_force, TyreCar, TyreEnv, WheelRecord};

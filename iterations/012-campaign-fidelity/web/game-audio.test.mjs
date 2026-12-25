@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  FE_SOUND,
   announcerStep, countdownDigit, launchSoundId, launchWaitMs, holdFor, countdownStep, parseFeAudio, parseVivToc, RaceEvents, ScreenMusic,
   screenMusicPattern, START_SECS, VolumeRamp,
 } from "./game-audio.js";
@@ -197,4 +198,8 @@ test("holdFor resolves after the wait and at once for 0", async () => {
   assert.deepEqual(calls, [750]);
   await holdFor(0, () => assert.fail("no timer for 0"));
   await holdFor(undefined, () => assert.fail("no timer"));
+});
+
+test("career front-end sound ids follow docs/re/career-sounds.md", () => {
+  assert.deepEqual({ ...FE_SOUND }, { SCREEN: 0, BACK: 1, BACK_EMPTY: 4, CLICK: 5, SOLD: 10, BOUGHT: 11 });
 });

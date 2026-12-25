@@ -213,6 +213,12 @@ export class AudioRecovery {
   }
 }
 
+// Career front-end sounds of fesfx.bnk (bank slot = sound id; docs/re/career-sounds.md, read from the
+// decompile, not recorded): screen change 0 (FE_GotoLayout 0x4d2100), back 1 / 4 with nothing to go
+// back to (0x4d5fb0), button click 5 (FEGoToButton 0x4c9470), car sold 10 (Garage_SellCar 0x502190),
+// car bought 11 (Garage_BuyDealerCar 0x501cf0, Garage_BuyUsedCar 0x501f40). Refusals play nothing.
+export const FE_SOUND = Object.freeze({ SCREEN: 0, BACK: 1, BACK_EMPTY: 4, CLICK: 5, SOLD: 10, BOUGHT: 11 });
+
 // Sound id of the RACE click: FE_LaunchRace plays fesfx.bnk id 0x14 + rand % 5, the revving engines
 // [VA 0x4d5730 tail, FUN_004aadb0 0x4aadb0; bank slot = sound id, docs/re/frontend.md].
 export const LAUNCH_SOUND_BASE = 0x14;

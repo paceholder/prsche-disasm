@@ -330,6 +330,34 @@ impl BrowserViewer {
             .map_err(|e| JsValue::from_str(&e))
     }
 
+    /// Race keys of an owned (career) car: `nfs5.prt`, then `OwnedCar::race_config(4)`'s 20 part
+    /// ids, 20 wear words and 10 zone words (`Career.race_car_config_json`), and its 17 tuning
+    /// keys (empty: none; applied only with `experimental-original-port`). Call after
+    /// `set_car_sim`. Returns the filled slots.
+    pub fn set_car_race_config(&mut self, parts: Uint8Array, ids: Vec<i32>, wear: Vec<f32>, zones: Vec<f32>, tuning: Vec<i32>) -> Result<u32, JsValue> {
+        let renderer = self
+            .renderer
+            .as_mut()
+            .ok_or_else(|| JsValue::from_str("Renderer not initialized"))?;
+        let (Ok(ids), Ok(wear), Ok(zones)) =
+            (<[i32; 20]>::try_from(ids), <[f32; 20]>::try_from(wear), <[f32; 10]>::try_from(zones))
+        else {
+            return Err(JsValue::from_str("race config needs 20 ids, 20 wear and 10 zone values"));
+        };
+        let tuning = <[i32; 17]>::try_from(tuning).ok();
+        Ok(renderer.set_car_race_config(&parts.to_vec(), &ids, &wear, &zones, tuning.as_ref()) as u32)
+    }
+
+    /// The race's part wear and zones for the owned car (`{"ids","wear","zones"}`, or `null`).
+    pub fn race_damage(&self) -> String {
+        self.renderer.as_ref().map_or_else(|| "null".into(), |r| r.race_damage_json())
+    }
+
+    /// The career tuning keys the original car was derived with (empty: none).
+    pub fn original_fe_tuning(&self) -> Vec<i32> {
+        self.renderer.as_ref().and_then(|r| r.original_fe_tuning()).map_or_else(Vec::new, |t| t.to_vec())
+    }
+
     /// Installed part slots of the original car (0 without parts).
     pub fn original_part_count(&self) -> u32 {
         self.renderer.as_ref().map_or(0, |r| r.original_part_count() as u32)
@@ -1438,7 +1466,7 @@ impl EngineAudio {
     }
 }
 
-/// Front-end sound effects (`fesfx.bnk`, launch sounds of RACE; `crate::fe_sfx`).
+/// Front-end sound effects (`fesfx.bnk`, every non-empty slot: launch sounds of RACE and the career sounds; `crate::fe_sfx`).
 #[wasm_bindgen]
 pub struct FeSfx {
     slots: Vec<crate::engine_audio::SlotPcm>,
@@ -1447,7 +1475,7 @@ pub struct FeSfx {
 #[wasm_bindgen]
 impl FeSfx {
     pub fn load(bank: Vec<u8>) -> Result<FeSfx, JsValue> {
-        let slots = crate::fe_sfx::load_launch_slots(&bank).map_err(|e| JsValue::from_str(&e))?;
+        let slots = crate::fe_sfx::load_all_slots(&bank).map_err(|e| JsValue::from_str(&e))?;
         Ok(FeSfx { slots })
     }
     pub fn slot_count(&self) -> usize {

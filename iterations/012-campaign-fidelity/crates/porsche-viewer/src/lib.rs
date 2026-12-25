@@ -22,6 +22,8 @@ pub use renderer::{Camera, Renderer, instance, request_gpu, summarize};
 mod browser;
 #[cfg(target_arch = "wasm32")]
 mod browser_fe;
+#[cfg(all(target_arch = "wasm32", feature = "experimental-original-port"))]
+mod career_web;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;

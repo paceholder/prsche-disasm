@@ -179,7 +179,7 @@ test("location and quick race choices reach the race start (VA 0x4fc0b0, 0x4eb47
 
 // ---- track pictures and the Evolution event info (A220, A221) ----
 import { wallMap, smallMap, isBackward, isMirrored } from "./fe-trackmap.js";
-import { EventInfoSetup, money } from "./fe-tournament.js";
+import { money } from "./career-host.js";
 import { wrapText } from "./frontend.js";
 
 const shape = (name, cx = 0, cy = 0) => ({ name, width: 16, height: 16, cx, cy, canvas: {} });
@@ -204,23 +204,7 @@ test("small map sits at its header centre, with the flag at its own", () => {
   assert.deepEqual([smallMap(shapes, 1).flag.x, smallMap(shapes, 1).flag.y], [226, 281]);
 });
 
-test("event info accessors read the record like Tourn_DataAccessor", () => {
-  const strings = { 1: "911 Cup", 2: "911", 3: "A challenge", 4: "Any 911", 450: "beginner", 301: "Cote d'Azur", 302: "Pyrenees", 321: "COTE D'AZUR", 322: "PYRENEES" };
-  const events = [
-    { id: 23, era: 0x209, record_type: 0, short_string: 2, title_string: 1, desc_string: 3, restriction_string: 4,
-      entry_fee: 1000, prize_money: 12000, times_completed: 0, races: [{ track_id: 8, laps: 3, reverse: false }, { track_id: 4, laps: 3, reverse: true }] },
-    { id: 31, era: 0x209, record_type: 2, short_string: 9, races: [] },
-    { id: 2, era: 0x20a, record_type: 0, short_string: 9, races: [] },
-  ];
-  const tracks = [{ id: 8, name_string: 301, difficulty: 0, small_pack: "coastalSpSm" }, { id: 4, name_string: 302, difficulty: 1 }];
-  const setup = new EventInfoSetup({ events, tracks, strings });
-  assert.equal(setup.events.length, 1); // era list without the bonus race
-  const text = sel => setup.accessor(`Tournament.Tournament${sel ? `(${sel})` : ""}`).text();
-  assert.deepEqual(["ENTRYFEE", "PRIZEMONEY", "TIMESCOMPLETED", "CARRESTRICTION", "DIFFICULTY", "DESCRIPTION", "SHORT", ""].map(text),
-    ["1,000", "12,000", "0", "Any 911", "beginner", "A challenge", "911", "911 Cup"]);
-  assert.deepEqual(setup.locationNames(), ["COTE D'AZUR", "PYRENEES"]);
-  assert.equal(setup.direction(), 0);
-  assert.equal(setup.accessor("Track1.Track"), null);
+test("money formats thousands like FUN_004dbf80", () => {
   assert.equal(money(1234567), "1,234,567");
   assert.equal(money(0), "0");
 });

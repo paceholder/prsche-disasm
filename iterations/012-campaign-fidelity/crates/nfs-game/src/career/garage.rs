@@ -153,7 +153,7 @@ impl OwnedCar {
         self.set_i32(o, v.to_bits() as i32);
     }
 
-    /// The part and damage keys `FE_WriteCarConfig` 0x4eeda0 writes for the race from this
+    /// The part, damage and tuning keys `FE_WriteCarConfig` 0x4eeda0 writes for the race from this
     /// object (game type `[0x690aac]`): `.PARTINDEX` 0x14b = the ids of the first 20 installed
     /// parts (0 past the end), `.PARTDAMAGE` 0x14c = their wear `+0x164` and `.DAMAGEZONES`
     /// 0x14d = the zone words, both zero for game types 0..3 and 9 (Quick Race, multiplayer,
@@ -162,7 +162,12 @@ impl OwnedCar {
     /// The race side loads the records by id (`Car_LoadPartRecords` 0x49c4c0).
     pub fn race_config(&self, game_type: i32) -> RaceCarConfig {
         let clean = matches!(game_type, 0..=3 | 9);
-        let mut c = RaceCarConfig { part_index: [0; 20], part_damage: [0.0; 20], damage_zones: [0.0; 10] };
+        let mut c = RaceCarConfig {
+            part_index: [0; 20],
+            part_damage: [0.0; 20],
+            damage_zones: [0.0; 10],
+            tuning: self.tuning_keys(),
+        };
         for (i, p) in self.installed.iter().take(20).enumerate() {
             c.part_index[i] = i32::from(p.id());
             if !clean {
@@ -210,6 +215,10 @@ pub struct RaceCarConfig {
     pub part_damage: [f32; 20],
     /// `.DAMAGEZONES` 0x14d (`res+0xc8`): the race car's zones `car+0x4e4` at the start.
     pub damage_zones: [f32; 10],
+    /// The 17 tuning keys (`ftol(v · 65536)` of `+0x6d0..+0x710`, every game type), in
+    /// accessor order; key ids and `res` offsets in [`super::car_setup::TUNING`]
+    /// ([`OwnedCar::tuning_keys`]).
+    pub tuning: [i32; 17],
 }
 
 /// `0x49c350` part order: category +0x26, then price +0x5c, then id, ascending.

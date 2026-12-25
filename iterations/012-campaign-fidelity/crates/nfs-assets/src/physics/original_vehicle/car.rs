@@ -289,6 +289,30 @@ pub fn car_race_init_parts(
     *zones_c8
 }
 
+/// What a race hands back to the owned car (the result block of `Sim_De_init` 0x4b68f0:
+/// `+0x124` ids = `car+0xbf8`, `+0x174` wear = `car+0xc48`, `+0x1c4` zones = `car+0xc98`),
+/// read by `Record_LoadZoneDamage` 0x4edd40 after an Evolution race.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RaceDamage {
+    pub ids: [i32; 20],
+    pub wear: [f32; 20],
+    pub zones: [f32; 10],
+}
+
+/// The race end of a human car, `Race_FinalResults` 0x416ac0 (race mode `[0x6573ec]` ≠ 4):
+/// `Car_PartWearApply(car, 0)` 0x493cf0 adds this race's zone damage to every part's wear
+/// (clamped to 100, mirrored to `car+0xc48`), then `car+0xc98` = the zones `car+0x4e4`;
+/// returns the result block fields. The mirror starts at 0 (`Cars_CreateAll` 0x411130 zeroes
+/// the car object), so only a slot whose kind is outside 1..10 (an empty slot) hands back 0;
+/// a part with an empty zone mask keeps its wear and is mirrored too (recorded,
+/// `nfs-game/tests/career_race_wear.rs`). `ids_bf8` is
+/// [`super::sim::LoadedParts::race_car_ids`].
+pub fn race_final_damage(zones_4e4: &[f32; 10], parts: &mut [DamagePart], ids_bf8: &[i32; 20]) -> RaceDamage {
+    let mut wear = [0.0; 20];
+    car_part_wear_apply(zones_4e4, parts, false, &mut wear);
+    RaceDamage { ids: *ids_bf8, wear, zones: *zones_4e4 }
+}
+
 /// The original car state used by the planar step and the integration.
 /// Car fields of the track locate step (`Car_TrackLocate` `0x49af70`,
 /// `0x417190`, `0x499520`); docs/re/support.md section 4.

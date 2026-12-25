@@ -216,6 +216,10 @@ impl Renderer {
             return;
         };
         let mut template = player.clone();
+        // Each opponent is its own new car object (wear and zones 0); a career car's carried-in
+        // damage stays with the player (`field.spawn` restarts the template).
+        template.start_zones_c8 = [0.0; 10];
+        template.start_wear_78 = [0.0; 20];
         let mut s140 = template.car.specs.field_140;
         let mut field = OriginalAiField::new(track.clone(), ais, model, &mut s140);
         // `Game.Difficutly` -> SKILL `[0x6573f4]` (FE_WriteCarConfig 0x4eb470, key 0x12).

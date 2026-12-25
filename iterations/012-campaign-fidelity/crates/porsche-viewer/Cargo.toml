@@ -5,7 +5,7 @@ edition = "2024"
 
 [features]
 default = []
-experimental-original-port = ["nfs-assets/experimental-original-port"]
+experimental-original-port = ["nfs-assets/experimental-original-port", "nfs-game/experimental-original-port"]
 
 [lib]
 crate-type = ["rlib", "cdylib"]

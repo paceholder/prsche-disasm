@@ -26,9 +26,38 @@ pub fn load_launch_slots(bank: &[u8]) -> Result<Vec<SlotPcm>, String> {
     Ok(slots)
 }
 
+/// Decodes every non-empty slot of `fesfx.bnk` (the career front end plays ids 0, 1, 4, 5, 10, 11 of
+/// `docs/re/career-sounds.md`; the bank slot is the sound id). Read from the decompile, not recorded (A322).
+pub fn load_all_slots(bank: &[u8]) -> Result<Vec<SlotPcm>, String> {
+    let parsed = parse_bnk(bank).map_err(|e| format!("fesfx.bnk: {e}"))?;
+    let mut slots = Vec::new();
+    for id in 0..parsed.slots.len().min(256) {
+        if let Some(slot) = decode_slot(bank, &parsed, id as u8)? {
+            slots.push(slot);
+        }
+    }
+    Ok(slots)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With `NFS_GAME_DIR` set, every non-empty slot decodes and the career ids are present.
+    #[test]
+    fn real_bank_decodes_all_slots() {
+        let Ok(dir) = std::env::var("NFS_GAME_DIR") else { return };
+        let bank = std::fs::read(format!("{dir}/GameData/Sounds/fesfx.bnk")).unwrap();
+        let slots = load_all_slots(&bank).unwrap();
+        for id in [0u8, 1, 4, 5, 10, 11] {
+            assert!(slots.iter().any(|s| s.id == id && !s.channels[0].is_empty()), "slot {id}");
+        }
+    }
+
+    #[test]
+    fn all_slots_rejects_non_bank() {
+        assert!(load_all_slots(b"not a bank").is_err());
+    }
 
     #[test]
     fn launch_slot_covers_five_ids() {

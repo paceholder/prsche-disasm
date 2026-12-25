@@ -3,5 +3,14 @@ name = "nfs-game"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+default = []
+# Unrecorded ports (OpenSpec original-career-screens): the career host JSON layer.
+experimental-original-port = []
+
 [dependencies]
 nfs-formats = { path = "../nfs-formats" }
+
+[dev-dependencies]
+# The career race wear chain test (tests/career_race_wear.rs) runs the race-car side.
+nfs-assets = { path = "../nfs-assets" }

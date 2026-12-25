@@ -2099,6 +2099,7 @@ function pauseCode(code) {
     case PAUSE_CODE.EXIT_GAME_MENU: // leave the race loop to the front end; the world stays frozen
       closePause();
       activeCareerEvent = null;
+      careerRaceLeave(true);
       setMenuVisible(true);
       break;
     default: // quit... / cancel switch the menu, nothing else happens
@@ -2138,6 +2139,10 @@ function startReplayWithSummary() {
   try { results = JSON.parse(viewer?.race_results?.() ?? "null"); } catch { results = null; }
   if (!results?.ended || !viewer.start_replay?.()) return false;
   replayRunning = true;
+  if (careerRace) {
+    careerRace.results = results;
+    careerRace.damage = raceDamage();
+  }
   raceSummary.open(summaryModel(results, raceSummaryInfo ?? {}, raceHud?.strings ?? {}));
   ensureRaceHud().then(() => import("./frontend.js")).then(fe => {
     pauseText = { drawText: fe.drawText, textWidth: fe.textWidth };
@@ -2155,6 +2160,7 @@ function leaveReplay() {
   raceSummary.close();
   summaryDraw();
   activeCareerEvent = null;
+  careerRaceLeave(false);
   setMenuVisible(true);
   queueFrame();
 }
@@ -2558,7 +2564,8 @@ function findSimResource(resources, simName, nameOf = value => value) {
 
 // `record` is the car's nfs5.car record index: with it the car races with the record's stock
 // parts, as in the original (OwnedCar_Construct 0x4ee3b0 -> FE_WriteCarConfig 0x4eeda0 ->
-// Car_LoadPartRecords 0x49c4c0); without it (career garage cars) no parts are installed.
+// Car_LoadPartRecords 0x49c4c0); without it no parts are installed. A career garage car then
+// gets its own installed parts and wear (setCarRaceConfig).
 async function loadCarSim(simName, record = null) {
   const path = findSimResource(localGameFiles, simName);
   const data = (await fetchGameFiles([path])).bytes[0];
@@ -2577,6 +2584,23 @@ async function setCarParts(record) {
     viewer.set_car_parts(car, prt, record);
   } catch (error) {
     console.warn("Stock parts unavailable:", error);
+  }
+}
+
+// A career garage car races with its installed parts, their wear and its saved zones: the
+// FE_WriteCarConfig keys of the owned car (careerHost.raceCarConfig, game type 4), loaded as the
+// race does (0x49c4c0, Car_RaceInit 0x410730). Never throws: without them the stock parts stay.
+async function setCarRaceConfig(config) {
+  if (!config || typeof viewer.set_car_race_config !== "function") return;
+  try {
+    const prt = await readGamePath("FEData/Data/nfs5.prt");
+    if (!prt) throw new Error("нет nfs5.prt");
+    // The owned car's tuning keys (own+0x6d0, FE_WriteCarConfig 0x4eeda0) ride along; the viewer
+    // applies them with experimental-original-port only.
+    viewer.set_car_race_config(prt, Int32Array.from(config.part_index), Float32Array.from(config.part_damage),
+      Float32Array.from(config.damage_zones), Int32Array.from(config.tuning ?? []));
+  } catch (error) {
+    console.warn("Career car parts unavailable:", error);
   }
 }
 
@@ -2824,13 +2848,14 @@ let raceCarColours = null;
 // (docs/re/frontend.md "Race start parameters"). Traffic cars are not raced yet (A100).
 async function launchQuickRace({ car, track, laps, opponents, manualBox = false, damage = true, fromDialog = false,
   reverse = false, mirror = false, difficulty = 1, traffic = 0, colour = null, circuit = null,
-  holdUntil = null }) {
+  holdUntil = null, career = null, raceConfig = null }) {
   quickRaceStartBtn.disabled = true;
   quickRaceCancelBtn.disabled = true;
   quickRaceStatus.textContent = 'Загрузка заезда…';
   clearNavigation();
   // Clear career identity before loading or restarting any race; no rewards are possible.
   activeCareerEvent = null;
+  careerRace = null;
   if (replayRunning) { viewer?.stop_replay?.(); replayRunning = false; raceSummary.close(); summaryDraw(); }
   if (raceResultsModal) raceResultsModal.hidden = true;
   try {
@@ -2846,6 +2871,7 @@ async function launchQuickRace({ car, track, laps, opponents, manualBox = false,
     if (!await loadTarget(null, reverse)) throw new Error(statusLine.textContent);
     viewer.set_car_setup?.(manualBox, damage);
     await loadRaceCar(car.model_name, car.sim_name, car.bank || "", car.gauges || null, car.style || 0, car.index ?? null);
+    await setCarRaceConfig(raceConfig);
     if (!viewer.is_sim_mode()) viewer.toggle_sim_mode();
     await setRaceOptions({ difficulty, mirror, opponents, car, colour });
     viewer.set_linear_track?.(!(circuit ?? await trackIsCircuit(track)));
@@ -2858,7 +2884,10 @@ async function launchQuickRace({ car, track, laps, opponents, manualBox = false,
     quickRaceModal.hidden = true;
     setMenuVisible(false);
     syncTourButton();
-    setStatus(`Quick Race: ${car.display_name} · ${track}${lastEngineSoundError ? ` · ${lastEngineSoundError}` : ""}`);
+    setStatus(`${career ? "Career" : "Quick Race"}: ${car.display_name} · ${track}${lastEngineSoundError ? ` · ${lastEngineSoundError}` : ""}`);
+    // Career context: the end of this race goes to the career flow (results screen, tournament screen).
+    careerRace = career ? { ...career, applied: false } : null;
+    return true;
   } catch (error) {
     quickRaceStatus.textContent = error instanceof Error ? error.message : String(error);
     setStatus(quickRaceStatus.textContent);
@@ -2866,6 +2895,7 @@ async function launchQuickRace({ car, track, laps, opponents, manualBox = false,
       await showFrontEnd();
       if (fromDialog) quickRaceModal.hidden = false;
     }
+    return false;
   } finally {
     quickRaceStartBtn.disabled = false;
     quickRaceCancelBtn.disabled = false;
@@ -3788,6 +3818,8 @@ window.__nfs = {
   get audioContext() { return soundManager.ctx; },
   get frontEnd() { return frontEnd; },
   get hud() { return raceHud; },
+  get career() { return careerHost; },
+  get careerRace() { return careerRace; },
   get frontEnd() { return frontEnd; },
   // Front-end button actions as the layout buttons send them (e.g. "PLAYGAME" = RACE).
   frontEndAction(name) { return frontEndAction(name); },
@@ -3810,6 +3842,9 @@ window.__nfs = {
       lapTime: viewer.get_current_lap_time(),
       resets: viewer.get_car_resets?.() ?? 0,
       parts: viewer.original_part_count?.() ?? 0,
+      // Career: installed / spare part ids of the selected garage car (original-career-screens 3.3).
+      careerParts: careerHost?.partsState?.() ?? null,
+      careerTuning: careerMode ? careerHost?.setupView?.()?.tuning?.map(t => [t.name, t.text]) ?? null : null,
       audio: {
         music: gameAudio.director ? {
           state: gameAudio.director.state(), index: gameAudio.director.index(),
@@ -3973,7 +4008,8 @@ function cheatAllCars() {
   }
 }
 let raceStart = null;
-let eventInfoSetup = null;
+let careerHost = null;
+let careerMode = false; // set by SETTYPECAREERMODE, cleared by SETTYPEQUICKRACE (cash box shown)
 async function buildFrontEndSetup(strings) {
   const all = cheatAllCars();
   const { QuickRaceSetup, quickRaceTracks, raceStart: rs } = await import("./fe-quickrace.js");
@@ -3996,21 +4032,32 @@ async function buildFrontEndSetup(strings) {
   const allTracks = trackBytes ? JSON.parse(fe_track_catalog_json(trackBytes)) : [];
   const tracks = quickRaceTracks(allTracks, availableTracks, all);
   frontEndSetup = new QuickRaceSetup({ strings, cars, tracks });
-  // Evolution event info (tournament.lay): nfs5.trn records over the whole track table.
-  const trnBytes = await readGamePath("FEData/Data/nfs5.trn");
-  const { EventInfoSetup } = await import("./fe-tournament.js");
-  eventInfoSetup = trnBytes
-    ? new EventInfoSetup({ events: JSON.parse(fe_event_infos_json(trnBytes)), tracks: allTracks, strings })
-    : null;
+  // Original Evolution career (OpenSpec original-career-screens 2.2): wasm `Career` over nfs5.trn/car/prt.
+  careerHost = null;
+  try {
+    const trnBytes = await readGamePath("FEData/Data/nfs5.trn");
+    const prtBytes = await readGamePath("FEData/Data/nfs5.prt");
+    const wasm = await import("./package/viewer_impl.js");
+    if (wasm.Career && trnBytes && prtBytes && carBytes) {
+      const { CareerHost } = await import("./career-host.js");
+      careerHost = new CareerHost({
+        Career: wasm.Career, files: { trn: trnBytes, car: carBytes, prt: prtBytes },
+        storage: (() => { try { return localStorage; } catch { return null; } })(),
+        strings, tracks: allTracks, cars: records, onSound: feSound, onChange: () => { careerRefresh(); queueFrame(); },
+      });
+    }
+  } catch (error) {
+    console.error("career host:", error);
+  }
 }
 
-// Front-end click sounds of fesfx.bnk (bank slot = sound id). Only the RACE launch sound (ids
-// 0x14..0x18, revving engines) is played; the other front-end sounds are not (A322).
+// Front-end sounds of fesfx.bnk (bank slot = sound id): the RACE launch rev (ids 0x14..0x18) and the
+// career sounds (0 screen, 1 back, 5 click, 10 sold, 11 bought; FE_SOUND); the rest are not played (A322).
 // Experimental feature only: read from the decompile (0x4d5730, 0x4aadb0), not recorded.
 let feSfx = null;
 let feSfxTried = false;
 // Returns the wait in ms until the sample has ended (0 when nothing is played).
-async function playLaunchSound() {
+async function playFeSound(id) {
   if (!viewer?.experimental_original_port_enabled?.() || !soundManager.enabled) return 0;
   try {
     soundManager.init();
@@ -4030,7 +4077,7 @@ async function playLaunchSound() {
       sfx.free();
       feSfx = slots;
     }
-    const s = feSfx?.get(launchSoundId(Math.floor(Math.random() * 5)));
+    const s = feSfx?.get(id);
     if (!s?.ch.length) return 0;
     const buf = ctx.createBuffer(s.ch.length, s.ch[0].length, s.rate);
     s.ch.forEach((pcm, c) => buf.copyToChannel(pcm, c));
@@ -4042,13 +4089,152 @@ async function playLaunchSound() {
     // A suspended (blocked) context never plays: do not wait for it.
     return ctx.state === "running" ? launchWaitMs(s.ch[0].length, s.rate, s.detune) : 0;
   } catch (error) {
-    console.warn("Launch sound unavailable:", error);
+    console.warn("Front-end sound unavailable:", error);
     return 0;
   }
 }
 
+const playLaunchSound = () => playFeSound(launchSoundId(Math.floor(Math.random() * 5)));
+// Fire-and-forget front-end sound (clicks, screen changes, buy); none outside the experimental feature.
+const feSound = id => { playFeSound(id); };
+
 // The race is shown once the launch rev has ended and the load is done (A323); further PLAYGAME clicks are ignored meanwhile.
 let launchPending = false;
+// Refusal text of the original FE_LaunchRace checks, shown over the front end for 4 s (web plumbing).
+let feMessageTimer = 0;
+function showFeMessage(text) {
+  let el = document.querySelector("#feMessage");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "feMessage";
+    el.style.cssText = "position:fixed;left:50%;top:62%;transform:translateX(-50%);max-width:60vw;padding:10px 18px;background:#a00;color:#fff;font:bold 16px sans-serif;border:2px solid #fff;z-index:50;text-align:center";
+    document.body.appendChild(el);
+  }
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(feMessageTimer);
+  feMessageTimer = setTimeout(() => { el.hidden = true; }, 4000);
+}
+
+// RACE on the original tournament screen: FE_LaunchRace checks (car allowed, abandon dialog, entry fee,
+// Tourn_SetRunning) in the career host, then the first unfinished race of the tournament starts through
+// the Quick Race launch path (loading screen, launch rev, hold) with the career context attached.
+// Race setup per game type 4 (Race_GetSetup 0x4fc0b0): track, laps (circuits), direction from the trn
+// race; opponents 7 (full 8-slot field) and difficulty 1 are an approximation (A329).
+async function careerPlayGame(abandon = false) {
+  if (launchPending) return;
+  const owned = careerHost.currentOwnedCar();
+  const r = careerHost.launchRace(owned?.car_id ?? -1, abandon);
+  if (!r.ok) {
+    if (r.string === 858 && !abandon) {
+      if (confirm(r.text || "Abandon the tournament in progress?")) careerPlayGame(true);
+    } else showFeMessage(r.text || `Career: race refused (string ${r.string})`);
+    return;
+  }
+  const running = careerHost.runningRace();
+  // Every installed car, not only the Quick Race list (that one hides locked cars).
+  const installed = quickRaceCars?.find(c => c.index === owned.record);
+  const info = careerHost.carRecords.get(owned.record);
+  const car = installed && info ? { ...installed, short_name: info.short_name, colours: info.colours, interiors: info.interiors ?? [],
+    ratings: info.ratings, group: info.group, year: info.year, logo_pack: info.logo_pack, logo_shape: info.logo_shape } : null;
+  const track = running?.track;
+  if (!running || !car || !track) {
+    careerHost.cancelLaunch();
+    showFeMessage(!car ? "Career: the car of this event is not installed" : "Career: the track of this race is missing");
+    return;
+  }
+  const rec = careerHost.carRecords.get(owned.record);
+  const colourIndex = Math.max(0, (rec?.colours ?? []).findIndex(c => c[0] === (owned.colours[0] >>> 0)));
+  launchPending = true;
+  try {
+    const holdUntil = playLaunchSound().then(holdFor);
+    const ok = await launchQuickRace({
+      car, colour: colourIndex, track: track.internal_name.toLowerCase(), circuit: Boolean(track.circuit),
+      laps: track.circuit ? Math.max(1, running.race.laps) : 1, reverse: Boolean(running.race.reverse),
+      opponents: 7, difficulty: 1, holdUntil, raceConfig: careerHost.raceCarConfig(owned.index),
+      career: { garagePos: owned.index, tournament: running.tournament.index, raceIndex: running.index, trackName: track.internal_name },
+    });
+    if (!ok) {
+      careerHost.cancelLaunch();
+      showFeMessage(`Career: the race could not be started (${statusLine.textContent || "load failed"}); entry fee returned`);
+    }
+  } finally {
+    launchPending = false;
+  }
+}
+
+// Career context of the race on screen ({garagePos, tournament, raceIndex, applied, summary}) or null.
+let careerRace = null;
+
+// Race end of a career race: Race_ApplyResults [VA 0x4edf00] with the race's results (or as abandoned),
+// then the results screen over the front end. The original draws HCongrats / HTournamentStandings /
+// HWinnings HUD windows after the summary (re/career-screens.md: constructors located, drawing not read);
+// this panel is a functional stand-in (A329).
+// The race's part wear and zones for the owned car (Race_FinalResults 0x416ac0 + the result block
+// of 0x4b68f0), or null without the original car model.
+function raceDamage() {
+  try { return JSON.parse(viewer?.race_damage?.() ?? "null"); } catch { return null; }
+}
+
+function careerRaceLeave(aborted) {
+  const cr = careerRace;
+  careerRace = null;
+  if (!cr || cr.applied || !careerHost) return;
+  cr.applied = true;
+  let results = cr.results ?? null;
+  if (!results) try { results = JSON.parse(viewer?.race_results?.() ?? "null"); } catch { results = null; }
+  const done = !aborted && results?.ended;
+  // Career_AfterRace 0x4edd00: Record_LoadZoneDamage first (also for a race that was left),
+  // then Race_ApplyResults.
+  careerHost.applyRaceDamage(cr.garagePos, cr.damage ?? raceDamage());
+  const r = careerHost.applyRaceResults(cr.garagePos, results, !done);
+  const t = careerHost.currentTournament();
+  const next = t?.races?.find(x => !x.done);
+  const nextTrack = next ? careerHost.trackById(next.track) : null;
+  showCareerResults({ ...r, done, tournamentTitle: careerHost.str(t?.title ?? 0) || careerHost.str(t?.short_name ?? 0),
+    nextTrack: nextTrack ? careerHost.str(nextTrack.name_string + 0x14) || nextTrack.internal_name : "" });
+}
+
+function showCareerResults(r) {
+  let el = document.querySelector("#careerResults");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "careerResults";
+    el.style.cssText = "position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);min-width:360px;padding:18px 28px;background:rgba(10,14,40,.94);color:#fff;font:16px sans-serif;border:2px solid #c8d0ff;z-index:60;text-align:left";
+    document.body.appendChild(el);
+  }
+  const money = n => `$${Math.trunc(n).toLocaleString("en-US")}`;
+  const place = n => `${n}${["th", "st", "nd", "rd"][n % 10 > 3 || Math.floor(n % 100 / 10) === 1 ? 0 : n % 10]}`;
+  const rows = [];
+  if (!r.ok) rows.push("No result recorded.");
+  else if (!r.done) rows.push("Race abandoned: no prize money.");
+  else {
+    rows.push(`Place: ${place(r.place)} (${r.points} points)`);
+    rows.push(`Race winnings and bonus: ${money(r.gained - r.overall_prize)}`);
+    if (r.finished) rows.push(`Tournament complete: ranked ${place(r.rank)}, prize ${money(r.overall_prize)}`);
+    else rows.push(`Tournament standing: ${place(r.rank)}; ${r.races_left} race${r.races_left === 1 ? "" : "s"} left${r.nextTrack ? `, next: ${r.nextTrack}` : ""}`);
+  }
+  if (r.ok) rows.push(`Cash: ${money(r.cash)}`);
+  el.replaceChildren();
+  const h = document.createElement("div");
+  h.style.cssText = "font-weight:bold;font-size:20px;margin-bottom:10px";
+  h.textContent = `Race results${r.tournamentTitle ? ` - ${r.tournamentTitle}` : ""}`;
+  el.appendChild(h);
+  for (const text of rows) { const d = document.createElement("div"); d.textContent = text; d.style.margin = "4px 0"; el.appendChild(d); }
+  const note = document.createElement("div");
+  note.style.cssText = "margin-top:10px;font-size:11px;opacity:.6";
+  note.textContent = "Functional stand-in for the original results windows (A329)";
+  el.appendChild(note);
+  const btn = document.createElement("button");
+  btn.id = "careerResultsContinue";
+  btn.textContent = "Continue";
+  btn.style.cssText = "margin-top:12px;padding:6px 20px;font:bold 15px sans-serif";
+  btn.onclick = () => { el.hidden = true; careerRefresh(); queueFrame(); };
+  el.appendChild(btn);
+  el.hidden = false;
+  window.__nfsCareerResults = r;
+}
+
 async function frontEndPlayGame() {
   if (launchPending) return;
   const p = frontEndSetup?.raceParams();
@@ -4130,10 +4316,43 @@ async function loadFrontEndCompare() {
   queueFrame();
 }
 
+// Career garage / dealership car (OwnedCars.Car, DealerCar.Car): the host's selection, painted with
+// the chosen colour words (original-career-screens 3.1).
+async function showCareerRoomCar(accessor) {
+  const rc = careerHost.roomCar(accessor);
+  const rec = rc?.record;
+  const { carColourRgba } = await import("./fe-quickrace.js");
+  if (rec) {
+    const model = rec.model.toLowerCase();
+    const carKey = `${model}:${rec.style || 0}`;
+    if (frontEndCar !== carKey) {
+      const files = await fetchGameFiles(findCarFilesFromCatalog(model));
+      viewer.set_room_car(files.names, files.bytes, model, rec.style || 0);
+      frontEndCar = carKey;
+      applyRoofSetting(0);
+    }
+    viewer.set_room_paint?.(new Float32Array(rc.colour === undefined ? [] : carColourRgba(rc.colour)));
+    viewer.set_car_interior?.(new Float32Array(rc.interior === undefined ? [] : carColourRgba(rc.interior)));
+  }
+  viewer.show_room_car(Boolean(rec));
+}
+
+// A career change (selection, purchase) redraws the room car of the shown garage / dealership screen.
+let careerRoomKey = "";
+function careerRefresh() {
+  const c3d = frontEnd?.screen?.controls.find(c => c.type === "3DCAR" && /^(DealerCar|OwnedCars)\./.test(c.attrs.accessor || ""));
+  if (!c3d || !careerHost) return;
+  const rc = careerHost.roomCar(c3d.attrs.accessor);
+  const key = `${c3d.attrs.accessor}|${rc?.record.index}|${rc?.colour}|${rc?.interior}`;
+  if (key === careerRoomKey) return;
+  careerRoomKey = key;
+  loadFrontEndRoom(frontEnd.screen.screenAttrs.room, c3d.attrs.accessor);
+}
+
 // room= of the shown layout; a 3DCAR control adds the selected car [VA 0x4bfdc0].
 async function loadFrontEndRoom(room, carAccessor) {
   const id = (room || "").toUpperCase();
-  const model = { ID_GARAGE: "garage", ID_FACTORY: "factory" }[id];
+  const model = { ID_GARAGE: "garage", ID_FACTORY: "factory", ID_DEALER: "dealer2a" }[id];
   try {
     // Rooms without a drawn model (ID_NONE, ID_TESTROOM, ID_TRACK, ...) show an empty scene.
     viewer.hide_room?.(!model);
@@ -4151,7 +4370,9 @@ async function loadFrontEndRoom(room, carAccessor) {
       frontEndRoom = id;
       frontEndCar = null;
     }
-    if (carAccessor) {
+    if (carAccessor && careerHost && /^(DealerCar|OwnedCars)\./.test(carAccessor)) {
+      await showCareerRoomCar(carAccessor);
+    } else if (carAccessor) {
       const car = await frontEndQuickRaceCar();
       // Model and TPG style identify the drawn body: records share a model (964 Carrera 2/4,
       // cabriolet/targa) and differ in `style`.
@@ -4178,14 +4399,77 @@ async function loadFrontEndRoom(room, carAccessor) {
 
 function frontEndAction(name) {
   switch (name) {
-    case "SETTYPECAREERMODE": openEvolutionTournaments(); return true;
+    case "SETTYPECAREERMODE": {
+      // FE_SetTypeCareerMode 0x510b50: careerfirst the first time, then the tournament screen.
+      if (!careerHost) { openEvolutionTournaments(); return true; }
+      careerMode = true;
+      const { screen } = careerHost.callback("SETTYPECAREERMODE");
+      frontEnd.goto(screen, 0).then(syncFrontEndClasses);
+      // Approximation (A327): careerfirst plays a movie (not ported, MOVIECIRCLE A17) and leaves
+      // the screen when it ends; without the movie the intro shows for 3 s, then the tournament screen.
+      if (screen === "careerfirst") {
+        setTimeout(() => {
+          if (frontEnd?.screen?.name === "careerfirst") frontEnd.goto("tournament", 0).then(syncFrontEndClasses);
+        }, 3000);
+      }
+      return true;
+    }
+    case "BUYCAR": {
+      if (!careerHost) return false;
+      const r = careerHost.callback("BUYCAR");
+      if (!r.ok) showFeMessage(r.text || `Career: purchase refused (string ${r.string})`);
+      return true;
+    }
+    case "DEALERCARINC": case "DEALERCARDEC":
+      if (!careerHost) return false;
+      careerHost.callback(name);
+      return true;
+    // parts.lay (original-career-screens 3.3): screen entry 0x5192c0, then the five callbacks.
+    case "GOTO:parts":
+      careerHost?.enterParts();
+      return false;
+    // carsetup.lay: screen entry 0x4f18d0 (the accessors take the car's tuning, the list refreshes).
+    case "GOTO:carsetup":
+      if (careerHost && careerMode) careerHost.enterSetup();
+      return false;
+    case "INSTALLPART": case "UNINSTALLPART": case "SAVESETTINGS": case "LOADSETTINGS": case "DEFAULTSETTINGS":
+      if (!careerHost) return false;
+      careerHost.callback(name);
+      queueFrame();
+      return true;
+    // GOBACK on carsetup (0x4f1ce0): refused with 650 + the names while a stock part has no
+    // installed counterpart (0x4f0220); else the tuning goes into the car (0x4f14b0).
+    case "GOBACK": {
+      if (!careerHost || !careerMode || frontEnd?.screen?.name !== "carsetup") return false;
+      const r = careerHost.leaveSetup();
+      if (!r.ok) { showFeMessage(r.text); return true; }
+      return false;
+    }
+    // TESTDRIVECHECK 0x4f1a90 (test drive of the setup, game type 8) is not ported.
+    case "TESTDRIVECHECK":
+      if (careerHost && careerMode) { showFeMessage("Test drive of the car setup is not available yet"); return true; }
+      return false;
+    case "BUYPARTCALLBACK": case "SELLPARTCALLBACK": case "REMOVEITEMCALLBACK":
+    case "CLEARLISTCALLBACK": case "PURCHASECALLBACK": {
+      if (!careerHost) return false;
+      const r = careerHost.callback(name);
+      if (r && !r.ok) showFeMessage(r.text || `Career: refused (string ${r.string})`); // 810 pop-up 0x5135b0 as a DOM box (A334)
+      queueFrame();
+      return true;
+    }
     case "SETTYPEFACTORYDRIVER": openFactoryLadder(); return true;
     // SETTYPEQUICKRACE resets the race settings and the car index [VA 0x510c30, 0x4fc730];
     // returning false lets the button go on to its destination.
-    case "SETTYPEQUICKRACE": frontEndSetup?.reset(); return false;
+    case "SETTYPEQUICKRACE": careerMode = false; frontEndSetup?.reset(); return false;
     case "TRACK1INC": frontEndSetup?.stepTrack(1); queueFrame(); return true;
     case "TRACK1DEC": frontEndSetup?.stepTrack(-1); queueFrame(); return true;
-    case "PLAYGAME": frontEndPlayGame(); return true;
+    case "PLAYGAME":
+      if (careerMode && careerHost) {
+        // Career RACE belongs to the tournament / race info screens (canplaygame=2); stage B part 2 adds prerace.
+        if (["tournament", "prerace"].includes(frontEnd?.screen?.name)) careerPlayGame();
+        return true;
+      }
+      frontEndPlayGame(); return true;
     case "OPTIONS":
       // The options screen (Options.lay: tabs + panels) is not restored; OPTIONS opens its
       // display panel display.lay directly (A85) [data Options.lay, optiontabs.lay].
@@ -4223,7 +4507,8 @@ async function startFrontEnd() {
       onRoom: loadFrontEndRoom,
       onAction: frontEndAction,
       experimental: experimentalPort,
-      accessor: name => frontEndSetup?.accessor(name) ?? eventInfoSetup?.accessor(name)
+      onSound: feSound,
+      accessor: name => frontEndSetup?.accessor(name) ?? careerHost?.accessor(name)
         ?? (/^Display\./i.test(name || "") ? hudOptions.accessor(name, id => frontEnd.assets.string(id)) : null),
       // NFS5.HUD preview of display.lay: the selected config at the window size [VA 0x4cb970].
       hudPreview: sizes => {
@@ -4239,15 +4524,37 @@ async function startFrontEnd() {
           const t = frontEndSetup?.currentTrack();
           return t ? { sp: t.photo_pack, sm: t.small_pack, direction: frontEndSetup.direction } : null;
         }
-        if (screen === "tournament" && eventInfoSetup?.current()) {
-          return { key: eventInfoSetup.index, races: eventInfoSetup.raceViews() };
-        }
+        const picture = careerHost?.trackPicture(screen);
+        if (picture) return picture;
         return null;
       },
       // FECallBackList update [VA 0x50cc30]: ID_MERGEDLISTCOLOR when 0x4f4df0 is true,
       // ID_MERGEDLISTCARSETUP otherwise. Hypothesis: 0x4f4df0 = "the car is not owned";
       // Quick Race offers only unowned (catalogue) cars here, so colour shows, car setup not.
-      controlVisible: name => name !== "ID_MERGEDLISTCARSETUP",
+      controlVisible: (name, control) => {
+        if (name === "ID_MERGEDLISTCARSETUP") return false;
+        // Gear ratio panel (0x4f1ac0): shown for the race-class cars (record group 0x1f8); of the
+        // two ID_GEARRATIOPANEL sections the one over the gear frames (379,160) is used (A334).
+        if (name === "ID_GEARRATIOPANEL") {
+          if ((control?.attrs?.pos || "").replace(/\s/g, "") !== "379,160") return false;
+          return Boolean(careerMode && frontEnd?.screen?.name === "carsetup" && careerHost?.setupControls()?.gearPanel);
+        }
+        return true;
+      },
+      // Per-frame button enabling of the career screens (parts.lay update 0x519410).
+      controlState: name => {
+        if (!careerHost || !careerMode) return null;
+        const screen = frontEnd?.screen?.name;
+        if (screen === "parts") {
+          const b = careerHost.partsButtons();
+          if (b && name in b) return { disabled: !b[name] };
+        }
+        if (screen === "carsetup") {
+          const b = careerHost.setupControls();
+          if (b && name in b && name !== "gearPanel") return b[name];
+        }
+        return null;
+      },
       carLogo: (accessor, other) => {
         // Car compare: the right logo follows GenericCar2, the left one is `CarCompare1`.
         const car = /^GenericCar2\./i.test(accessor || "") ? frontEndSetup?.compareCar() : frontEndSetup?.currentCar();
@@ -4259,10 +4566,13 @@ async function startFrontEnd() {
           loadFrontEndRoom(frontEnd.screen.screenAttrs.room, "zMergedList.Car");
         }
         // Car.Roof (settings pop-up) moves the top of a cabrio in the garage [VA 0x4c0990].
+        if (/^(DealerCar|OwnedCars)\./.test(name || "")) careerRefresh();
         if (name === "Car.Roof") applyRoofSetting(carPartMs(1, true));
         queueFrame();
       },
-      career: () => false,
+      career: () => careerMode && Boolean(careerHost),
+      canPlayGame: () => Boolean(careerMode && careerHost?.canRace()),
+      cashText: () => careerHost?.cashText() ?? "",
       onCarClick: frontEndCarClick,
       requestFrame: queueFrame,
     });

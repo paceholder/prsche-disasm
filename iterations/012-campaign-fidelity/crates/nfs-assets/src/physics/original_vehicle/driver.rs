@@ -352,6 +352,8 @@ pub struct OriginalVehicle {
     /// (`FE_WriteCarConfig` 0x4eeda0 zeroes them for game types 0..3 and 9).
     pub start_zones_c8: [f32; 10],
     pub start_wear_78: [f32; 20],
+    /// `car+0xbf8`: the slot ids (−1 for an empty slot, `LoadedParts::race_car_ids`).
+    pub part_ids_bf8: [i32; 20],
 }
 
 /// The front-end settings the car consumes in a Quick Race. `FE_WriteCarConfig 0x4eeda0` writes
@@ -486,6 +488,21 @@ impl OriginalVehicle {
         setup: CarSetup,
         parts: &[RacePart],
     ) -> Result<Self, String> {
+        Self::from_sim_with_tuning(raw_sim, model, half_extents, wheel_points, setup, parts, None)
+    }
+
+    /// [`Self::from_sim_with_parts`] with an owned car's 17 `FE_WriteCarConfig` tuning keys
+    /// (`own+0x6d0..+0x710` as 16.16, `OwnedCar::race_config().tuning`), applied over the Quick
+    /// Race tuning as the key stream does after fe.txt (`Tuning::apply_fe_tuning`).
+    pub fn from_sim_with_tuning(
+        raw_sim: &[u8],
+        model: &str,
+        half_extents: [f32; 3],
+        wheel_points: [[f32; 3]; 4],
+        setup: CarSetup,
+        parts: &[RacePart],
+        fe_tuning: Option<&[i32; 17]>,
+    ) -> Result<Self, String> {
         if raw_sim.len() < SIM_FILE_SIZE {
             return Err(format!(
                 "SIM is {} bytes, need {SIM_FILE_SIZE}",
@@ -494,6 +511,9 @@ impl OriginalVehicle {
         }
         let mut tuning = Tuning::quick_race(model);
         tuning.flag_c = i32::from(!setup.manual_box);
+        if let Some(keys) = fe_tuning {
+            tuning.apply_fe_tuning(keys);
+        }
         let (specs, _mu_ratio_10d8) = derive_with_parts(&raw_sim[..SIM_FILE_SIZE], &tuning, parts);
         if !specs_usable(&specs) {
             return Err("SIM is not usable for the original model".into());
@@ -503,6 +523,24 @@ impl OriginalVehicle {
         v.set_setup(setup);
         v.restart();
         Ok(v)
+    }
+
+    /// The race start of an owned car (`FE_WriteCarConfig` 0x4eeda0 keys): the slot ids
+    /// (`car+0xbf8`), `.DAMAGEZONES` and `.PARTDAMAGE`, which [`Self::restart`] loads through the
+    /// part slice of `Car_RaceInit` 0x410730 (this race and every restart). The slots themselves
+    /// come with [`Self::from_sim_with_parts`].
+    pub fn set_race_start(&mut self, ids_bf8: [i32; 20], zones_c8: [f32; 10], wear_78: [f32; 20]) {
+        self.part_ids_bf8 = ids_bf8;
+        self.start_zones_c8 = zones_c8;
+        self.start_wear_78 = wear_78;
+        self.restart();
+    }
+
+    /// The race end of the player's car (`Race_FinalResults` 0x416ac0 human branch, then the
+    /// result block of 0x4b68f0) from the current zones and part wear; the car is not changed.
+    pub fn race_end_damage(&self) -> super::car::RaceDamage {
+        let mut parts = self.car.parts_768.clone();
+        super::car::race_final_damage(&self.car.damage_4e4, &mut parts, &self.part_ids_bf8)
     }
 
     /// Applies the settings to the car globals (kept by resets, set again by [`Self::restart`]).
@@ -535,6 +573,7 @@ impl OriginalVehicle {
             part_slots: Vec::new(),
             start_zones_c8: [0.0; 10],
             start_wear_78: [0.0; 20],
+            part_ids_bf8: [-1; 20],
         };
         v.car.body_points_8c = wheel_points.to_vec();
         v.restart();

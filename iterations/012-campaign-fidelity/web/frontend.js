@@ -5,6 +5,10 @@ import {
   fitViewport, toLayoutPoint, inRect, transitionState, nextLevels, backLevels,
   scrollbarGeometry, scrollbarHit, scrollForThumbDrag, scrollStep, clampScroll,
 } from "./fe-core.js";
+import {
+  LB_BAR_W, LB_ARROW_H, listboxLayout, scrollRange, clampFirst, visibleRows, rowAt, listboxBar, barHit,
+  firstForThumb, firstForTrackClick, sliderKnobX, sliderIndexAt, makeRepeater, panelOffset,
+} from "./fe-listbox.js";
 import { FeAssets, makeCanvas } from "./fe-assets.js";
 import {
   wallMap, smallMap, WALL_CENTER, WALL_SIZE, WALL_BEZEL, SCAN_PERIOD, WALL_TICKS_PER_SECOND, wallCycle, tileCount, splineCycle, SPLINE_YELLOW, SPLINE_WHITE,
@@ -32,7 +36,7 @@ export class FrontEnd {
     canvas.addEventListener("pointerdown", e => this.pointer("down", e));
     canvas.addEventListener("pointerup", e => this.pointer("up", e));
     canvas.addEventListener("pointerleave", () => { this.hover = null; });
-    canvas.addEventListener("pointercancel", () => this.endListDrag());
+    canvas.addEventListener("pointercancel", () => { this.endListDrag(); this.endCtlDrag(); });
     canvas.addEventListener("wheel", e => this.wheel(e), { passive: true });
     this.logoPacks = new Map();
   }
@@ -43,7 +47,7 @@ export class FrontEnd {
   }
 
   // Load a layout and everything it draws (art, fonts) so that drawing never waits.
-  async prepare(name) {
+  async prepare(name, depth = 0) {
     const sections = await this.assets.layout(name);
     if (!sections) return null;
     const screenAttrs = sections.find(s => s.index === 0)?.attrs ?? {};
@@ -53,6 +57,13 @@ export class FrontEnd {
       const a = c.attrs;
       if (a.shapepathname) c.shapes = await this.assets.pack(a.shapepathname);
       if (c.type === "COMBOBOXSLIDER" || c.type === "COLORBOX") c.arrow = await this.assets.pack("weeicons.fsh");
+      if (c.type === "LISTBOX" || c.type === "CARSETTINGBUTTON") c.arrow = await this.assets.pack("weeicons.fsh");
+      if (c.type === "PANEL" && a.filename && depth < 2) {
+        // Sub-layout (carsetup.lay -> gearratio.lay), drawn at the panel's pos; its controls are
+        // copied so that two panels of the same file keep separate state.
+        const sub = await this.prepare(a.filename, depth + 1);
+        if (sub) c.sub = { ...sub, controls: sub.controls.map(x => ({ ...x })) };
+      }
       if (c.type === "EXTRACIRCLE") c.extra = await this.assets.pack("extracircle.fsh");
       if (c.type === "HUD") c.hudArt = await this.assets.pack("hud.fsh"); // FEData/Art [VA 0x4cb650]
       if (c.type === "CARLOGO") await this.loadLogoPack(this.host.carLogo?.(a.accessor)?.pack);
@@ -118,13 +129,16 @@ export class FrontEnd {
     return this.popups?.length ? this.popups[this.popups.length - 1] : this.screen;
   }
 
-  async goto(name, offset = 0) {
+  // Screen change [VA 0x4d2100]: fesfx id 0, except the start-up screen (A322).
+  async goto(name, offset = 0, silent = false) {
+    if (!silent) this.host.onSound?.(0);
     this.levels = nextLevels(this.levels ?? [], name.toLowerCase(), offset);
     return this.refresh();
   }
 
   async back() {
     const levels = backLevels(this.levels ?? []);
+    this.host.onSound?.(levels ? 1 : 4); // level pop / nothing to go back to [VA 0x4d5fb0]
     if (!levels) return false;
     this.levels = levels;
     return this.refresh();
@@ -135,7 +149,7 @@ export class FrontEnd {
     this.cache = null;
     this.screen = null;
     this.popups = [];
-    return this.goto(name, 1);
+    return this.goto(name, 1, true);
   }
 
   // Loading screen [VA 0x4a4a70]: `era<N>.fsh` (start-up: `loadscrn.fsh` [VA 0x4dd600]) or,
@@ -203,10 +217,30 @@ export class FrontEnd {
         const control = layout.controls[i];
         // Controls shown/hidden by the callback list (e.g. FECallBackList update 0x50cc30).
         if (this.host.controlVisible?.(control.attrs.name, control) === false) continue;
+        if (this.controlHidden(control)) continue;
+        if (control.type === "PANEL") {
+          // PANEL: the sub-layout's controls, offset by pos (also in hit testing, `control.off`).
+          const off = panelOffset(control.attrs);
+          const sub = control.sub?.controls ?? [];
+          for (let j = sub.length - 1; j >= 0; j--) {
+            const inner = sub[j];
+            if (this.host.controlVisible?.(inner.attrs.name, inner) === false || this.controlHidden(inner)) continue;
+            inner.off = off;
+            out.push({ layout, control: inner });
+          }
+          continue;
+        }
         out.push({ layout, control });
       }
     }
     return out;
+  }
+
+  // Hidden by host.controlState (original hide 0x50d910) or, for the career-screen controls and
+  // PANEL, by `state=hidden` in the layout.
+  controlHidden(control) {
+    if (this.host.controlState?.(control.attrs.name, control)?.hidden) return true;
+    return CAREER_CONTROLS.has(control.type) && (control.attrs.state || "").toLowerCase() === "hidden";
   }
 
   // TrackArt packs (`<track>Sp.fsh`, `<track>SpSm.fsh`) as shape lists; null while loading.
@@ -314,7 +348,7 @@ export class FrontEnd {
       const t = transitionState(fromScreen ? control.attrs.transon : "FADE", elapsed);
       ctx.save();
       ctx.globalAlpha = t.alpha;
-      ctx.translate(t.dx, t.dy);
+      ctx.translate(t.dx + (control.off?.[0] ?? 0), t.dy + (control.off?.[1] ?? 0));
       draw(ctx, control, this, now);
       ctx.restore();
     }
@@ -340,7 +374,8 @@ export class FrontEnd {
       // Only the top screen (a pop-up when one is open) and the bottom bar take input.
       if (layout !== this.top && layout !== this.bottombar) continue;
       const rect = CONTROL_HIT[control.type]?.(control, this, layout);
-      if (rect && inRect(rect, x, y) && !this.disabled(control, layout)) return control;
+      const [lx, ly] = [x - (control.off?.[0] ?? 0), y - (control.off?.[1] ?? 0)];
+      if (rect && inRect(rect, lx, ly) && !this.disabled(control, layout)) return control;
     }
     return null;
   }
@@ -348,9 +383,15 @@ export class FrontEnd {
   disabled(control, layout) {
     // RACE follows canplaygame of the screen: 0 off, 1 on [VA 0x4d8250].
     if (control.type === "BOTTOMBARBUTTON" && control.attrs.callback === "PLAYGAME") {
-      return attrInt(this.screen?.screenAttrs ?? {}, "canplaygame", 0) !== 1;
+      const can = attrInt(this.screen?.screenAttrs ?? {}, "canplaygame", 0);
+      // 2: enabled by the callback list (virtual +0xa4 of the screen's list [VA 0x4d8250]; not read,
+      // Hypothesis: the career garage is not empty, A328).
+      if (can === 2) return !this.host.canPlayGame?.();
+      return can !== 1;
     }
     if (control.attrs.state === "disabled") return true;
+    // Enabled/disabled per frame by the screen (original enable 0x50d880).
+    if (this.host.controlState?.(control.attrs.name, control)?.disabled) return true;
     return layout === this.screen?.backdrop;
   }
 
@@ -384,6 +425,7 @@ export class FrontEnd {
       }
       if (type !== "up") { this.host.requestFrame?.(); return; }
     }
+    if (this.careerPointer(type, event, x, y)) { this.host.requestFrame?.(); return; }
     const hit = this.hitTest(x, y);
     if (type === "move") {
       if (hit !== this.hover) { this.hover = hit; this.hoverStarted = performance.now(); }
@@ -464,7 +506,113 @@ export class FrontEnd {
     this.bodyDrag = null;
   }
 
+  // ---- career-screen controls (ListBox, CarSettingButton, CarSettingSlider) ----
+  // Returns true when the event was consumed.
+  careerPointer(type, event, x, y) {
+    const drag = this.ctlDrag;
+    if (type === "move" && drag) {
+      const [lx, ly] = [x - (drag.c.off?.[0] ?? 0), y - (drag.c.off?.[1] ?? 0)];
+      drag.y = ly;
+      if (drag.kind === "thumb") this.listSetFirst(drag.c, firstForThumb(drag.bar, drag.range, ly, drag.grab));
+      else if (drag.kind === "slider") this.sliderSet(drag.c, lx);
+      return true;
+    }
+    if (type === "up" && drag) {
+      this.endCtlDrag();
+      return true;
+    }
+    if (type === "move") {
+      const hit = this.hitTest(x, y);
+      if (hit?.type === "LISTBOX") {
+        const L = listboxState(hit, this);
+        const [lx, ly] = [x - (hit.off?.[0] ?? 0), y - (hit.off?.[1] ?? 0)];
+        hit.lb.hoverRow = L && lx < L.x + L.layout.rowW ? rowAt(L.rows, hit.lb.first, L.layout.visibleH, ly - L.y) : -1;
+        hit.lb.barHover = L?.layout.hasBar ? barHit(L.bar, lx, ly) : null;
+      }
+      for (const c of this.screen?.controls ?? []) if (c.lb && c !== hit) { c.lb.hoverRow = -1; c.lb.barHover = null; }
+      return false;
+    }
+    if (type !== "down") return false;
+    const hit = this.hitTest(x, y);
+    if (!hit) return false;
+    const [lx, ly] = [x - (hit.off?.[0] ?? 0), y - (hit.off?.[1] ?? 0)];
+    const acc = this.host.accessor?.(hit.attrs.accessor);
+    if (hit.type === "CARSETTINGBUTTON") {
+      const step = attrInt(hit.attrs, "step", 1);
+      const rep = makeRepeater(() => { acc?.step?.(step); this.host.onChange?.(hit.attrs.accessor, hit); this.host.requestFrame?.(); });
+      this.ctlDrag = { kind: "button", c: hit, rep };
+      this.capture(event);
+      rep.start();
+      return true;
+    }
+    if (hit.type === "CARSETTINGSLIDER") {
+      this.ctlDrag = { kind: "slider", c: hit };
+      this.capture(event);
+      this.sliderSet(hit, lx);
+      return true;
+    }
+    if (hit.type === "LISTBOX") {
+      const L = listboxState(hit, this);
+      if (!L) return true;
+      const part = L.layout.hasBar ? barHit(L.bar, lx, ly) : null;
+      if (part === "up" || part === "down") {
+        const dir = part === "up" ? -1 : 1;
+        const rep = makeRepeater(() => this.listSetFirst(hit, hit.lb.first + dir));
+        this.ctlDrag = { kind: "arrow", c: hit, part, rep };
+        this.capture(event);
+        rep.start();
+      } else if (part === "thumb") {
+        this.ctlDrag = { kind: "thumb", c: hit, bar: L.bar, range: L.range, grab: ly - L.bar.thumb.y, y: ly };
+        this.capture(event);
+      } else if (part === "track") {
+        this.listSetFirst(hit, firstForTrackClick(L.bar, L.range, ly));
+      } else {
+        // Row click on press (selectmode 0): select, then notify; no sound (`disablesound=`).
+        const row = rowAt(L.rows, hit.lb.first, L.layout.visibleH, ly - L.y);
+        const r = L.rows[row];
+        if (row >= 0 && r?.selectable !== false) {
+          L.acc?.selectRow?.(row);
+          this.host.onChange?.(hit.attrs.accessor, hit);
+        }
+        this.ctlDrag = { kind: "row", c: hit };
+      }
+      this.pressed = null;
+      return true;
+    }
+    return false;
+  }
+
+  capture(event) {
+    try { this.canvas.setPointerCapture?.(event.pointerId); } catch { /* not capturable */ }
+  }
+
+  endCtlDrag() {
+    const d = this.ctlDrag;
+    d?.rep?.stop();
+    this.ctlDrag = null;
+  }
+
+  listSetFirst(c, first) {
+    const L = listboxState(c, this);
+    if (L) c.lb.first = clampFirst(first, L.range);
+  }
+
+  sliderSet(c, lx) {
+    const acc = this.host.accessor?.(c.attrs.accessor);
+    const count = acc?.count?.() ?? 0;
+    if (!acc?.select || count < 2) return;
+    const [x] = attrPair(c.attrs, "pos");
+    const i = sliderIndexAt(lx - x, count, attrInt(c.attrs, "width", 90), SLIDER_KNOB_W);
+    if (i !== acc.index?.()) { acc.select(i); this.host.onChange?.(c.attrs.accessor, c); }
+  }
+
   wheel(event) {
+    // Web plumbing: the original ListBox has no mouse wheel; it scrolls the list under the pointer.
+    if (!this.openList && this.hover?.type === "LISTBOX") {
+      this.listSetFirst(this.hover, (this.hover.lb?.first ?? 0) + Math.sign(event.deltaY));
+      this.host.requestFrame?.();
+      return;
+    }
     const c = this.openList;
     if (!c?.list) return;
     const L = comboList(c, this, performance.now());
@@ -498,8 +646,10 @@ export class FrontEnd {
   async activate(control, x = 0) {
     const a = control.attrs;
     if ((control.type === "COMBOBOXSLIDER" || control.type === "COLORBOX") && this.comboClick(control, x)) return;
+    this.host.onSound?.(5); // button click [VA 0x4c9470]
     const callback = (a.callback || "").toUpperCase();
-    if (callback === "GOBACK") return this.back();
+    // GOBACK: a screen's callback list may refuse to leave (car setup 0x4f1ce0) before the pop.
+    if (callback === "GOBACK") return this.host.onAction?.("GOBACK", control, this) === true ? undefined : this.back();
     if (callback && this.host.onAction?.(callback, control, this) === true) return;
     if (a.destination) {
       const dest = a.destination.toLowerCase();
@@ -894,7 +1044,8 @@ function drawTrackSpline(ctx, c, fe, now) {
 // drawing function [FEGouraudIndicatorBar] is not decompiled.
 function drawGouraudIndicatorBar(ctx, c, fe) {
   const a = c.attrs;
-  const acc = fe.host.accessor?.(`CarCompare.Data(${a.othersource})`);
+  // The garage condition bar names its accessor (`OwnedCars.Car(OVERALLDAMAGE)`); car compare uses othersource.
+  const acc = fe.host.accessor?.(a.accessor || `CarCompare.Data(${a.othersource})`);
   if (!acc?.value) return;
   const [x, y] = attrPair(a, "pos");
   const [w, h] = attrPair(a, "size", [110, 6]);
@@ -979,7 +1130,7 @@ function drawLabel(ctx, c, fe) {
   if (c.attrs.name === "ID_ACCOUNTTHINGY" && !fe.host.career?.()) return;
   const [x, y] = attrPair(c.attrs, "pos");
   const font = c.fonts.own;
-  const text = fe.assets.string(c.attrs.stringid);
+  const text = c.attrs.name === "ID_ACCOUNTTHINGY" && fe.host.cashText ? fe.host.cashText() : fe.assets.string(c.attrs.stringid);
   const align = attrInt(c.attrs, "align", 0);
   const w = textWidth(font, text);
   // Same convention as the text parts: x - width/2 * align (0 left, 1 centred, 2 right).
@@ -1055,6 +1206,191 @@ function drawMovieCircle(ctx, c) {
   ctx.restore();
 }
 
+// ---- Career screens: ListBox, Outline/GlintyRectangle, CarSettingButton/Slider -------------
+// Controls enabled/hidden per frame by the screen (host.controlState) and panels.
+const CAREER_CONTROLS = new Set(["LISTBOX", "CARSETTINGBUTTON", "CARSETTINGSLIDER", "PANEL", "OUTLINERECTANGLE", "GLINTYRECTANGLE"]);
+const SLIDER_KNOB_W = 6;
+const SLIDER_KNOB_H = 11;
+const LB_BLACK = "#000";
+
+// Rows, box layout, scroll range and bar of a ListBox, from its accessor (contract in
+// fe-listbox.js). c.lb holds the UI state {first, hoverRow, barHover}.
+function listboxState(c, fe) {
+  const acc = fe.host.accessor?.(c.attrs.accessor);
+  const rows = acc?.listRows?.() ?? [];
+  c.lb ??= { first: 0, hoverRow: -1, barHover: null };
+  const [x, y] = attrPair(c.attrs, "pos");
+  const width = attrInt(c.attrs, "width", 100);
+  const layout = listboxLayout(rows, attrInt(c.attrs, "selectionboxmaxheight", 130), width);
+  const range = scrollRange(rows, layout.visibleH, layout.hasBar);
+  c.lb.first = clampFirst(c.lb.first, range);
+  const bar = layout.hasBar ? listboxBar(x + width - LB_BAR_W, y, layout.visibleH, range.sliderCount, c.lb.first) : null;
+  return { acc, rows, x, y, width, layout, range, bar };
+}
+
+// Category band [VA 0x518de0]: black 1 px lines at the top and bottom of the 13 px band, name
+// centred in Univers7b, light emboss (0x521400, drawn as a faint highlight: A17).
+function drawBand(ctx, fe, font, x, y, w, text, alpha) {
+  ctx.save();
+  ctx.globalAlpha *= alpha;
+  const g = ctx.createLinearGradient(0, y + 1, 0, y + 12);
+  g.addColorStop(0, "rgba(255,255,255,0.35)");
+  g.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(x, y + 1, w, 11);
+  ctx.fillStyle = LB_BLACK;
+  ctx.fillRect(x, y, w, 1);
+  ctx.fillRect(x, y + 12, w, 1);
+  drawText(ctx, fe, font, text, Math.floor(x + w / 2 - textWidth(font, text) / 2), y + 2, parseColor("0xff000000"));
+  ctx.restore();
+}
+
+// Header bar of the parts tree [VA 0x515620, gloss 0x521810]: red (or hover/selected colour)
+// with a WeeIcons icon, gloss (top half white 0x80 -> 0, bottom half black 0 -> 0x91) and outline.
+function drawHeaderBar(ctx, fe, c, row, x, y, w, hl, hlCss, font) {
+  const icons = c.arrow ?? [];
+  const idx = hl ? (row.expanded ? 5 : 4) : (row.expanded ? 11 : 3);
+  const icon = icons[idx];
+  const iconW = icon?.width ?? 0;
+  ctx.fillStyle = hl ? hlCss : "#bc0000";
+  ctx.fillRect(x, y, w, 13);
+  const gloss = ctx.createLinearGradient(0, y + 1, 0, y + 12);
+  gloss.addColorStop(0, "rgba(255,255,255,0.5)");
+  gloss.addColorStop(0.5, "rgba(255,255,255,0)");
+  gloss.addColorStop(0.5, "rgba(0,0,0,0)");
+  gloss.addColorStop(1, "rgba(0,0,0,0.57)");
+  ctx.fillStyle = gloss;
+  ctx.fillRect(x + 1, y + 1, w - 2, 11);
+  drawShape(ctx, icon, x, y);
+  ctx.strokeStyle = LB_BLACK;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x + iconW + 0.5, y + 0.5, w - iconW - 1, 12);
+  drawText(ctx, fe, font, row.text, x + iconW + 3 + 2, y + 1, parseColor("0xffffffff"));
+}
+
+function drawListBoxBar(ctx, c, fe, L) {
+  const b = L.bar;
+  const icons = c.arrow ?? [];
+  const drag = fe.ctlDrag?.c === c ? fe.ctlDrag : null;
+  ctx.fillStyle = cssColor(parseColor("0x80FEDD81"));
+  ctx.fillRect(b.x, b.y, b.w, b.h);
+  const state = part => (drag?.part === part || (drag?.kind === "thumb" && part === "thumb") ? 2 : c.lb.barHover === part ? 1 : 0);
+  const upIdx = [19, 20, 21][state("up")], downIdx = [22, 23, 24][state("down")];
+  drawShape(ctx, icons[upIdx], b.up.x, b.up.y);
+  drawShape(ctx, icons[downIdx], b.down.x, b.down.y);
+  const t = b.thumb;
+  const g = ctx.createLinearGradient(0, t.y, 0, t.y + t.h);
+  g.addColorStop(0, "#9cd1ff");
+  g.addColorStop(1, "#feDD81");
+  ctx.fillStyle = g;
+  ctx.fillRect(t.x, t.y, t.w, t.h);
+  ctx.strokeStyle = LB_BLACK;
+  ctx.strokeRect(t.x + 0.5, t.y + 0.5, t.w - 1, t.h - 1);
+  ctx.strokeRect(b.x + 0.5, b.y + 0.5, b.w - 1, b.h - 1);
+}
+
+// NFS5.ListBox [VA 0x4c5810 draw, row drawers 0x515620 / 0x515f50 / 0x516960]. Always open;
+// no fill of its own. Row text Univers8b, bands Univers7b.
+function drawListBox(ctx, c, fe) {
+  const L = listboxState(c, fe);
+  const font = c.fonts["Univers8b.ffn"];
+  const bandFont = c.fonts["Univers7b.ffn"];
+  const style = L.acc?.listStyle ?? "setup";
+  const { x, y, layout } = L;
+  const sel = L.acc?.selectedRow?.() ?? -1;
+  const hover = c.lb.hoverRow;
+  const rowW = layout.rowW;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, L.width, layout.visibleH);
+  ctx.clip();
+  for (const { index, y: dy } of visibleRows(L.rows, c.lb.first, layout.visibleH)) {
+    const row = L.rows[index];
+    let ry = y + dy;
+    const selectable = row.selectable !== false;
+    const hovered = selectable && index === hover;
+    const hl = hovered || (selectable && index === sel);
+    const hlCss = hovered ? "#ffbb00" : "#bc0000";
+    const dimAlpha = style === "tree" ? 0x40 / 255 : 0.5;
+    if (style === "tree") {
+      ctx.fillStyle = LB_BLACK;
+      ctx.fillRect(x + 7, ry, 1, row.h);
+    }
+    if (row.sub) {
+      if (style === "tree") drawBand(ctx, fe, bandFont, x + 7, ry, rowW - 7, row.sub, 1);
+      else drawBand(ctx, fe, bandFont, x, ry, rowW, row.sub, 1);
+      ry += 13;
+    }
+    if (row.kind === "header") {
+      drawHeaderBar(ctx, fe, c, row, x, ry, rowW, hl, hlCss, font);
+      continue;
+    }
+    const itemH = row.sub ? row.h - 13 : row.h;
+    const fillH = style === "setup" ? itemH : 13;
+    const dim = !!row.dim;
+    if (hl && !dim) { ctx.fillStyle = hlCss; ctx.fillRect(x, ry, rowW, fillH); }
+    const text = hl && !dim ? parseColor("0xffffffff") : parseColor(dim ? "0x40000000" : "0xff000000");
+    if (style === "tree") {
+      ctx.fillStyle = LB_BLACK;
+      ctx.fillRect(x + 7, ry + 7, 8, 1); // tick
+      drawText(ctx, fe, font, row.text, x + 3 + 15, ry + 1, text);
+      if (row.right) drawText(ctx, fe, font, row.right, 520 - textWidth(font, row.right), ry + 1, text);
+    } else if (style === "basket") {
+      drawText(ctx, fe, font, row.text, x + 4, ry + 1, text);
+      if (row.right) drawText(ctx, fe, font, row.right, 524 - textWidth(font, row.right), ry + 1, text);
+    } else {
+      const base = hl && !dim ? text : parseColor("0xff000000");
+      drawText(ctx, fe, font, row.text, x + 3, ry + 1, dim ? { ...base, a: Math.round(dimAlpha * 255) } : text);
+      if (row.right) drawText(ctx, fe, font, row.right, 430, ry + 1, dim ? { ...base, a: Math.round(dimAlpha * 255) } : text);
+    }
+  }
+  ctx.restore();
+  if (L.bar) drawListBoxBar(ctx, c, fe, L);
+}
+
+// OutlineRectangle.ctr: four 1 px black lines around `size`.
+function drawOutlineRectangle(ctx, c) {
+  const [x, y] = attrPair(c.attrs, "pos");
+  const [w, h] = attrPair(c.attrs, "size", [50, 50]);
+  ctx.fillStyle = cssColor(parseColor(c.attrs.color, 0xff000000));
+  ctx.fillRect(x, y, w, 1);
+  ctx.fillRect(x, y + h - 1, w, 1);
+  ctx.fillRect(x, y, 1, h);
+  ctx.fillRect(x + w - 1, y, 1, h);
+}
+
+// GlintyRectangle.ctr: outline `width` x `height` in `col`. The moving glint (`animate`) is not
+// ported: a static outline (approximation A17).
+function drawGlintyRectangle(ctx, c) {
+  const [x, y] = attrPair(c.attrs, "pos");
+  const w = attrInt(c.attrs, "width", 50), h = attrInt(c.attrs, "height", 50);
+  ctx.fillStyle = cssColor(parseColor(c.attrs.col, 0xff000000));
+  ctx.fillRect(x, y, w, 1);
+  ctx.fillRect(x, y + h - 1, w, 1);
+  ctx.fillRect(x, y, 1, h);
+  ctx.fillRect(x + w - 1, y, 1, h);
+}
+
+// CarSettingButton: WeeIcons shape nonselindex / selindex (hover) / seldownindex (pressed).
+function drawCarSettingButton(ctx, c, fe) {
+  const [x, y] = attrPair(c.attrs, "pos");
+  const pressed = fe.ctlDrag?.c === c;
+  const key = fe.disabled(c, fe.top) ? "nonselindex" : pressed ? "seldownindex" : fe.hover === c ? "selindex" : "nonselindex";
+  drawShape(ctx, c.arrow?.[attrInt(c.attrs, key, 0)], x, y, attrInt(c.attrs, "flip", 0));
+}
+
+// CarSettingSlider: knob (WeeIcons 8 normal / 34 hover / 35 dragged, 6x11) at index/(count-1)
+// of the bar width x height; the track rectangle is transparent (0x00000000).
+function drawCarSettingSlider(ctx, c, fe) {
+  const [x, y] = attrPair(c.attrs, "pos");
+  const acc = fe.host.accessor?.(c.attrs.accessor);
+  const count = acc?.count?.() ?? 0;
+  if (count < 1) return;
+  const idx = fe.ctlDrag?.c === c ? 35 : fe.hover === c ? 34 : 8;
+  const kx = sliderKnobX(acc.index?.() ?? 0, count, attrInt(c.attrs, "width", 90), SLIDER_KNOB_W);
+  drawShape(ctx, c.shapes?.[idx] ?? c.arrow?.[idx], x + kx, y);
+}
+
 const CONTROL_DRAW = {
   PICTURE: drawPicture,
   HUD: drawHudPreview,
@@ -1072,6 +1408,12 @@ const CONTROL_DRAW = {
   RECTANGLE: drawRectangle,
   BOTTOMBARBUTTON: drawBottomBarButton,
   MOVIECIRCLE: drawMovieCircle,
+  LISTBOX: drawListBox,
+  PANEL: () => {}, // its sub-layout controls are expanded in layers()
+  OUTLINERECTANGLE: drawOutlineRectangle,
+  GLINTYRECTANGLE: drawGlintyRectangle,
+  CARSETTINGBUTTON: drawCarSettingButton,
+  CARSETTINGSLIDER: drawCarSettingSlider,
   TRACKSMALL2DSPLINE: drawTrackSpline,
   WORDWRAPACCESSORWATCH: drawWordWrapWatch,
 };
@@ -1083,6 +1425,7 @@ const CONTROL_FONTS = {
   ACCESSORWATCH: ["Univers8b.ffn"],
   TRACKSMALL2DSPLINE: ["Univers8b.ffn"],
   HEADER: ["Univers17b.ffn"],
+  LISTBOX: ["Univers8b.ffn", "Univers7b.ffn"],
   BOTTOMBARBUTTON: ["Univers11b.ffn"],
 };
 
@@ -1097,6 +1440,18 @@ const CONTROL_HIT = {
   },
   COLORBOX: (c, fe) => CONTROL_HIT.COMBOBOXSLIDER(c, fe),
   BOTTOMBARBUTTON: (c, fe) => bottomBarRect(c, fe),
+  LISTBOX: (c, fe) => {
+    const L = listboxState(c, fe);
+    return { x: L.x, y: L.y, w: L.width, h: L.layout.visibleH };
+  },
+  CARSETTINGBUTTON: c => {
+    const [x, y] = attrPair(c.attrs, "pos");
+    return { x, y, w: 13, h: 13 };
+  },
+  CARSETTINGSLIDER: c => {
+    const [x, y] = attrPair(c.attrs, "pos");
+    return { x, y, w: attrInt(c.attrs, "width", 90), h: Math.max(attrInt(c.attrs, "height", 13), SLIDER_KNOB_H) };
+  },
 };
 
 export const SUPPORTED_CONTROLS = Object.keys(CONTROL_DRAW);

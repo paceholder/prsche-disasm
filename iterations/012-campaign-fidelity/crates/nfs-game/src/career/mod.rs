@@ -8,14 +8,22 @@
 //! - [`trn`]: the `nfs5.trn` tournament table (blob edited in place).
 //! - [`save`]: the save sections `Tournament`, `PlayerInfo`, `UsedCarMarket`, `PartsMarket`.
 //! - [`catalogue`], [`garage`]: car and parts records, dealer, car lists, owned cars.
+//! - [`car_setup`]: the car setup screen (`carsetup.lay`): installed/spare parts list,
+//!   tuning accessors, the car's tuning block, required parts.
 //! - [`parts`]: part prices, parts market, spare parts, installing, repair.
+//! - [`parts_screen`]: the parts market screen (`parts.lay`): market/inventory list, basket,
+//!   purchase.
 //! - [`used`]: car values, the used-car market, selling and buying used cars.
 //! - [`Career`]: the career globals and (in `progression`) the year/era state machine,
 //!   tournaments, points and money.
 
+pub mod car_setup;
 pub mod catalogue;
 pub mod garage;
+#[cfg(feature = "experimental-original-port")]
+pub mod host;
 pub mod parts;
+pub mod parts_screen;
 pub mod progression;
 pub mod save;
 pub mod trn;

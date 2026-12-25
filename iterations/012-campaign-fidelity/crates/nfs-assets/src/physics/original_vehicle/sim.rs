@@ -118,7 +118,58 @@ impl Tuning {
             ..Self::for_model(model)
         }
     }
+
+    /// The 17 tuning keys of `FE_WriteCarConfig` 0x4eeda0 (in the career car setup's
+    /// accessor order, values `ftol(v · 65536)` of the owned car's `+0x6d0..+0x710`) stored
+    /// where `Fe_ApplyRecord` 0x4b4b80 puts them ([`FE_TUNING_KEYS`]). They follow the fe.txt
+    /// values in the key stream, so they replace them. Gear slot 1 (`res+0xf8`, neutral) and
+    /// `.SUSPENSIONSTIFFNESS` 0x233 (`res+0x130`) are not among them; `suspension_stiffness_134`
+    /// is the `.SHOCKRATE` key 0x236.
+    pub fn apply_fe_tuning(&mut self, keys: &[i32; 17]) {
+        for (&(_, res), &v) in FE_TUNING_KEYS.iter().zip(keys) {
+            match res {
+                0xf0 => self.final_ratio_f0 = v,
+                0xf4..=0x110 => self.gear_ratio_f4[(res - 0xf4) / 4] = v,
+                0x114 => self.front_downforce_114 = v,
+                0x118 => self.rear_downforce_118 = v,
+                0x11c => self.brake_bias_11c = v,
+                0x120 => self.ride_height_120 = v,
+                0x124 => self.suspension_travel_124 = v,
+                0x128 => self.steering_toe_128 = v,
+                0x134 => self.suspension_stiffness_134 = v,
+                0x13c => self.front_tyre_pressure_13c = v,
+                0x140 => self.rear_tyre_pressure_140 = v,
+                _ => unreachable!(),
+            }
+        }
+    }
 }
+
+/// `FE_WriteCarConfig` tuning keys and the `res` offset each lands in, in accessor order
+/// (FDownForce, RDownForce, BrakeBias, RideHeight, Suspension, SteeringToe, ShockRate,
+/// FTirePressure, RTirePressure, Gear0..Gear7). Recorded: `replay-career-car-setup.py` runs
+/// 0x4eeda0 with the real key writer 0x4edc00 and applies the stream entries with the real
+/// `Fe_ApplyRecord` 0x4b4b80 after the key table init 0x4b0ff0 (nfs-game
+/// `tests/career_car_setup.rs`).
+pub const FE_TUNING_KEYS: [(i32, usize); 17] = [
+    (0x22f, 0x114),
+    (0x230, 0x118),
+    (0x231, 0x11c),
+    (0x232, 0x120),
+    (0x234, 0x124),
+    (0x235, 0x128),
+    (0x236, 0x134),
+    (0x237, 0x13c),
+    (0x238, 0x140),
+    (0x22e, 0xf4),
+    (0x228, 0xfc),
+    (0x229, 0x100),
+    (0x22a, 0x104),
+    (0x22b, 0x108),
+    (0x22c, 0x10c),
+    (0x22d, 0x110),
+    (0x227, 0xf0),
+];
 
 /// The carSpecs struct (`car+0x760`, 0x1c4 bytes) after derivation. Names
 /// keep the original offsets. Gear arrays are indexed R, N, 1st..6th.
@@ -386,6 +437,15 @@ pub struct LoadedParts {
     pub ids_bf8: [i32; PART_SLOTS],
     /// `res+0x32c` `.GEOMCONFIG`: 120 entries (`a·60 + b`), −1 = no override.
     pub geometry_32c: [i32; 120],
+}
+
+impl LoadedParts {
+    /// `car+0xbf8` of the race car: `Cars_CreateAll` 0x411130 sets all 20 to −1 before
+    /// `Car_LoadPartRecords` writes the ids of the filled slots, so an empty slot stays −1
+    /// (the result block `+0x124` that `Record_LoadZoneDamage` 0x4edd40 matches against).
+    pub fn race_car_ids(&self) -> [i32; PART_SLOTS] {
+        self.ids_bf8.map(|id| if id == 0 { -1 } else { id })
+    }
 }
 
 /// `Car_LoadPartRecords` `0x49c4c0`: the 20 slots from the `.PARTINDEX` ids

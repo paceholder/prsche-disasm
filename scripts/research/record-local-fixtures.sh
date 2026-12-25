@@ -43,9 +43,12 @@ run replay-ai-loop.py --out "$OUT/ai-loop.tsv"
 run replay-career-progress.py --table "$GAME_DIR/FEData/Data/nfs5.trn" --seeds 1,2,3 --out "$OUT/career-progress-trn.tsv"
 run replay-career-garage.py --data "$GAME_DIR" --out "$OUT/career-garage-car.tsv"
 run replay-career-parts.py --data "$GAME_DIR" --out "$OUT/career-parts-car.tsv"
+run replay-career-parts-screen.py --data "$GAME_DIR" --out "$OUT/career-parts-screen-car.tsv"   # ~1 min
+run replay-career-car-setup.py --data "$GAME_DIR" --out "$OUT/career-car-setup-car.tsv"   # ~3 min
 run replay-career-market.py --data "$GAME_DIR" --out "$OUT/career-market-car.tsv"   # ~12 min
 run replay-career-save.py --data "$GAME_DIR" --out "$OUT/career-save-car.tsv"
 run replay-race-car-config.py --data "$GAME_DIR" --out "$OUT/race-car-config-car.tsv"
+run replay-career-race-wear.py --data "$GAME_DIR" --rounds 2 --out "$OUT/career-race-wear-car.tsv"
 run replay-car-deform.py --data "$GAME_DIR" --cars 356a,gt1,996 --out "$OUT/car-deform-cars.tsv"
 run replay-sky-draw.py --tracks --out "$OUT/sky-draw-tracks.tsv"
 run replay-sky-sun.py --tracks --out "$OUT/sky-sun-tracks.tsv"

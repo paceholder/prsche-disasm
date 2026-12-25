@@ -1147,6 +1147,11 @@ pub struct Renderer {
     /// The car's installed part slots (`car+0x768`): the stock parts of its catalogue record
     /// (`set_car_parts`); `None` derives the car without parts.
     original_parts: Option<Vec<nfs_assets::physics::original_vehicle::RacePart>>,
+    /// The race start of an owned (career) car (`set_car_race_config`): slot ids `car+0xbf8`,
+    /// `.DAMAGEZONES` and `.PARTDAMAGE`; `None` = a fresh car (Quick Race: wear and zones 0).
+    original_race_start: Option<([i32; 20], [f32; 10], [f32; 20])>,
+    /// An owned car's 17 tuning keys (`set_car_race_config`), feature-gated in the derivation.
+    original_fe_tuning: Option<[i32; 17]>,
     /// The original AI's track graph and racing line (from the scene), the player
     /// car's `.ais`, and the AI cars on the original model (`original_ai_view`).
     original_ai_track: Option<nfs_assets::race::original_ai::field::OriginalAiTrack>,
@@ -2405,6 +2410,8 @@ impl Renderer {
             drawn_ai: Vec::new(),
             original_sim: None,
             original_parts: None,
+            original_race_start: None,
+            original_fe_tuning: None,
             original_ai_track: scene.ai_track.clone(),
             original_ais: None,
             original_ai: None,
@@ -6947,17 +6954,25 @@ impl Renderer {
             return;
         };
         let (_, half) = self.collision_box_or_fallback();
-        self.original_vehicle = OriginalVehicle::from_sim_with_parts(
+        // The career tuning hand-off is recorded up to the resource words (`Fe_ApplyRecord`
+        // 0x4b4b80); that the FE keys are applied after fe.txt (0x4b4dfe) is read, so it is
+        // gated (evidence gate, A30).
+        let fe_tuning = if cfg!(feature = "experimental-original-port") { self.original_fe_tuning.as_ref() } else { None };
+        self.original_vehicle = OriginalVehicle::from_sim_with_tuning(
             bytes,
             model,
             half,
             self.original_wheel_points(),
             self.car_setup,
             self.original_parts.as_deref().unwrap_or(&[]),
+            fe_tuning,
         )
         .ok();
         let body = self.original_body_points();
         if let Some(v) = &mut self.original_vehicle {
+            if let Some((ids, zones, wear)) = self.original_race_start {
+                v.set_race_start(ids, zones, wear);
+            }
             v.set_body_points(&body);
             v.car.flags_52c |= 4;
         }
@@ -7468,6 +7483,8 @@ impl Renderer {
         self.original_sim = Some((bytes.to_vec(), model.to_string()));
         // A new `.sim`: its parts follow (`set_car_parts`), none until then.
         self.original_parts = None;
+        self.original_race_start = None;
+        self.original_fe_tuning = None;
         self.rebuild_original_vehicle();
         // The original model is the default whenever a `.sim` is loaded (O switches to the
         // prototype for comparison).
@@ -7502,9 +7519,59 @@ impl Renderer {
         let loaded = nfs_assets::physics::original_vehicle::load_part_records(&config.part_index, parts_table);
         let filled = loaded.ids_bf8.iter().filter(|&&id| id != 0).count();
         self.original_parts = Some(loaded.slots);
+        self.original_race_start = None;
+        self.original_fe_tuning = None;
         self.rebuild_original_vehicle();
         self.rebuild_original_ai();
         Ok(filled)
+    }
+
+    /// Installs an owned (career garage) car's race keys on the original car: the ids of its
+    /// first 20 installed parts, their wear and its ten zone words, as
+    /// `OwnedCar::race_config(4)` gives them (`FE_WriteCarConfig` 0x4eeda0 `.PARTINDEX`,
+    /// `.PARTDAMAGE`, `.DAMAGEZONES`). The race loads the slots (`Car_LoadPartRecords`
+    /// 0x49c4c0), `Sim_DeriveFields` applies them, and every (re)start runs the part slice of
+    /// `Car_RaceInit` 0x410730 with the wear and zones; the whole chain is recorded
+    /// (`nfs-game/tests/career_race_wear.rs`). The opponents keep driving a copy of the car
+    /// with its parts (A40) but start fresh (wear and zones 0, as their own new car objects).
+    /// Call after [`Self::set_car_sim`]. Returns the number of filled slots.
+    pub fn set_car_race_config(
+        &mut self,
+        parts_table: &[u8],
+        ids: &[i32; 20],
+        wear: &[f32; 20],
+        zones: &[f32; 10],
+        tuning: Option<&[i32; 17]>,
+    ) -> usize {
+        let loaded = nfs_assets::physics::original_vehicle::load_part_records(ids, parts_table);
+        let filled = loaded.ids_bf8.iter().filter(|&&id| id != 0).count();
+        self.original_race_start = Some((loaded.race_car_ids(), *zones, *wear));
+        self.original_fe_tuning = tuning.copied();
+        self.original_parts = Some(loaded.slots);
+        self.rebuild_original_vehicle();
+        self.rebuild_original_ai();
+        filled
+    }
+
+    /// What the race hands back to the owned car (`Race_FinalResults` 0x416ac0 human branch,
+    /// the result block of 0x4b68f0; recorded): `{"ids":[20],"wear":[20],"zones":[10]}` from
+    /// the player's current zones and part wear, for `OwnedCar::apply_race_damage`
+    /// (`Record_LoadZoneDamage` 0x4edd40). `null` without the original car model.
+    pub fn race_damage_json(&self) -> String {
+        let Some(v) = self.original_vehicle.as_ref().filter(|_| self.original_active()) else {
+            return "null".into();
+        };
+        let d = v.race_end_damage();
+        let list = |v: &[f32]| v.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>().join(",");
+        let ids: Vec<String> = d.ids.iter().map(|x| x.to_string()).collect();
+        format!(r#"{{"ids":[{}],"wear":[{}],"zones":[{}]}}"#, ids.join(","), list(&d.wear), list(&d.zones))
+    }
+
+    /// The career tuning keys the original car was derived with (`None` without them or
+    /// without `experimental-original-port`).
+    pub fn original_fe_tuning(&self) -> Option<[i32; 17]> {
+        self.original_vehicle.as_ref()?;
+        self.original_fe_tuning.filter(|_| cfg!(feature = "experimental-original-port"))
     }
 
     /// The number of installed part slots of the original car (0 without parts).
@@ -7956,6 +8023,8 @@ impl Renderer {
         // A new car: its `.sim` and parts follow (`set_car_sim`, `set_car_parts`).
         self.original_sim = None;
         self.original_parts = None;
+        self.original_race_start = None;
+        self.original_fe_tuning = None;
         self.original_vehicle = None;
         Ok(())
     }
