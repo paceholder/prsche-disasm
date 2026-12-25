@@ -319,8 +319,8 @@ impl Camera {
             eye: [eye.x, eye.y, eye.z, 1.0],
             model: Mat4::IDENTITY.to_cols_array_2d(),
             sun: [0.0; 4],
-            ambient: [[0.0; 4]; 2],
-            diffuse: [[0.0; 4]; 2],
+            ambient: [[0.0; 4]; 3],
+            diffuse: [[0.0; 4]; 3],
             view_right: {
                 let r = (self.target() - eye).cross(Vec3::Y).normalize_or(Vec3::X);
                 [r.x, r.y, r.z, 0.0]
@@ -336,6 +336,11 @@ impl Camera {
                 let f = (self.target() - eye).normalize_or(Vec3::NEG_Z);
                 [f.x, f.y, f.z, 0.0]
             },
+            env_layers: [-1.0, -1.0, -1.0, 0.0],
+            env_proj: [0.0; 4],
+            env_origin: [0.0; 4],
+            env_axis_u: [0.0; 4],
+            env_axis_v: [0.0; 4],
         }
     }
 }
@@ -346,11 +351,13 @@ struct CameraUniform {
     matrix: [[f32; 4]; 4],
     eye: [f32; 4],
     model: [[f32; 4]; 4],
-    /// Unit vector towards the sun; `w = 1` enables the original car lighting.
+    /// Towards the light (`−L` of `R3DCar_UpdateLighting` 0x43a560: the sun, or straight up
+    /// on covered road), scene axes; `w = 1` enables the original car lighting.
     sun: [f32; 4],
-    /// Light slots 0 (body) and 1 (interior): ambient and diffuse colours.
-    ambient: [[f32; 4]; 2],
-    diffuse: [[f32; 4]; 2],
+    /// Light slots 0..2 (`+0x18`/`+0x58` of the light state): ambient `r, g, b, a` and
+    /// diffuse × light colour `r, g, b` (car.wgsl applies kA, kD per material, 0x446530).
+    ambient: [[f32; 4]; 3],
+    diffuse: [[f32; 4]; 3],
     /// Camera right/up in world space (sphere map of the specular texture layer).
     view_right: [f32; 4],
     view_up: [f32; 4],
@@ -363,46 +370,75 @@ struct CameraUniform {
     fog: [f32; 4],
     /// Camera forward in world space (fog depth).
     forward: [f32; 4],
+    /// Planar sky-map layer (`R3DSkyMapTextureLayer` 0x445b10): array layer of texture
+    /// slots 0..2 (−1: none) and `w = 1` to enable.
+    env_layers: [f32; 4],
+    /// `1/texturesize`, `aspect/texturesize`, `0.1·o1 + 0.5`, `o2 + 0.5`.
+    env_proj: [f32; 4],
+    /// Car position (scene) the projection is centred on.
+    env_origin: [f32; 4],
+    /// Node lateral (`u`) and forward (`v`) axes in scene coordinates: the layer's
+    /// matrix ends with the inverse of the car's node frame `car+0x3b8` (0x43a862).
+    env_axis_u: [f32; 4],
+    env_axis_v: [f32; 4],
 }
 
-/// Car light state of `R3DCar_UpdateLighting` 0x43a560 for one track: slot 0
-/// `ambient`/`tint`, slot 1 `ambient·interior`/`interiordiffuse` from
-/// `<track>.map [header]`, light from the sun of `Sky/<track>.bin`.
-/// Approximation A23: road colour sample `S = 1`, layer factors 1, no tunnels.
+/// Alpha scale of the car sphere-map reflection (`car.wgsl`, `camera.specular.x`). The original
+/// pass blends with the plain texture alpha `SPC.a` (0x445520, combine 0x540ce0) and `CARCHROME`
+/// only selects which passes exist (0x44ed10), so the original value is 1. Approximation A71:
+/// 0.8 is a user preference (playtest 2026-11-01: ~30 % less gloss on sunny tracks, together
+/// with the original `· lit` factor), not from the original.
+pub(crate) const REFLECTION_ALPHA_SCALE: f32 = 0.8;
+
+/// The track part of the car light state (`R3DCar_UpdateLighting` 0x43a560): the
+/// `<track>.map [header]` colours and the sun of `Sky/<track>.bin` (original axes). Per car,
+/// [`Self::apply`] adds the road colour `S` under the car and the covered flag and fills the
+/// uniform with `nfs_assets::car_light::light_state` (recorded bit for bit).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CarLighting {
-    pub sun: Vec3,
-    pub ambient: [[f32; 3]; 2],
-    pub diffuse: [[f32; 3]; 2],
+    pub header: nfs_assets::car_light::TrackLightHeader,
+    pub sun: [f32; 4],
 }
 
 impl CarLighting {
     pub(crate) fn from_track(scene: &Scene) -> Option<Self> {
         let header = &scene.topology.as_ref()?.map.as_ref()?.header;
-        let sun = Vec3::from(scene.sun_position?).normalize_or_zero();
-        if sun == Vec3::ZERO {
+        let s = scene.sun_position?;
+        if s == [0.0; 3] {
             return None;
         }
-        let rgb = |c: [f32; 4]| [c[1], c[2], c[3]];
-        let mul = |a: [f32; 3], b: [f32; 3]| [a[0] * b[0], a[1] * b[1], a[2] * b[2]];
-        let ambient = rgb(header.ambient);
-        Some(Self {
-            sun,
-            ambient: [ambient, mul(ambient, rgb(header.interior))],
-            diffuse: [rgb(header.tint), rgb(header.interiordiffuse)],
-        })
+        let [x, y, z] = nfs_assets::physics::original_adapter::to_original(Vec3::from(s));
+        Some(Self { header: nfs_assets::car_light::TrackLightHeader::from_map(header), sun: [x, y, z, 1.0] })
     }
 
-    /// Fill the uniform; `road` is the road colour `S` under the car (both
-    /// slot colours are multiplied by it, 0x43a560).
-    fn apply(&self, uniform: &mut CameraUniform, road: [f32; 3]) {
-        uniform.sun = [self.sun.x, self.sun.y, self.sun.z, 1.0];
-        uniform.specular = [0.0, 0.0, 0.0, 1.0];
-        for slot in 0..2 {
-            let [r, g, b] = self.ambient[slot];
-            uniform.ambient[slot] = [r * road[0], g * road[1], b * road[2], 1.0];
-            let [r, g, b] = self.diffuse[slot];
-            uniform.diffuse[slot] = [r * road[0], g * road[1], b * road[2], 1.0];
+    /// The car light state for road colour `road` (`1, r, g, b`) and covered road.
+    pub(crate) fn state(&self, road: [f32; 4], covered: bool) -> nfs_assets::car_light::CarLightState {
+        nfs_assets::car_light::light_state(
+            &self.header,
+            &nfs_assets::car_light::LightInputs {
+                road,
+                covered,
+                sun: self.sun,
+                specular_option: false,
+                mirror_camera: false,
+            },
+        )
+    }
+
+    /// Fill the uniform from the state of [`Self::state`].
+    fn apply(&self, uniform: &mut CameraUniform, road: [f32; 4], covered: bool) {
+        let st = self.state(road, covered);
+        let l = nfs_assets::physics::original_adapter::from_original([st.light_dir[0], st.light_dir[1], st.light_dir[2]]);
+        uniform.sun = [-l.x, -l.y, -l.z, 1.0];
+        uniform.specular = [REFLECTION_ALPHA_SCALE, 0.0, 0.0, 1.0];
+        let c = st.light_colour;
+        for slot in 0..3 {
+            let [a, r, g, b] = st.ambient[slot];
+            uniform.ambient[slot] = [r, g, b, a];
+            let d = st.diffuse[slot];
+            // f32(dif.r * light.r) etc.; car.wgsl multiplies by kD (0x446530 keeps the red
+            // product unrounded before kD: equal here, the light colour is 1).
+            uniform.diffuse[slot] = [d[1] * c[1], d[2] * c[2], d[3] * c[3], 1.0];
         }
     }
 }
@@ -414,6 +450,8 @@ pub(crate) struct GpuVertex {
     pub(crate) uv: [f32; 2],
     /// sRGB-encoded vertex colour (track prelit colours, white for cars).
     pub(crate) color: [f32; 4],
+    /// Car meshes: the swapped sky-map point (`car_gpu_vertex`); elsewhere the position.
+    pub(crate) sky: [f32; 3],
 }
 pub(crate) struct GpuMesh {
     pub(crate) vertex: wgpu::Buffer,
@@ -421,6 +459,8 @@ pub(crate) struct GpuMesh {
     pub(crate) count: u32,
     pub(crate) material: usize,
     pub(crate) center: Vec3,
+    /// Car `pr` groups: what the sky-map path test reads (`SkyGroup`).
+    pub(crate) sky: Option<std::sync::Arc<SkyGroup>>,
 }
 struct GpuMaterial {
     group: wgpu::BindGroup,
@@ -434,6 +474,25 @@ struct GpuMaterial {
     alpha_cutoff: f32,
     double_sided: bool,
     depth_bias: i32,
+    /// Car materials: light-layer parameters and the method's plane / index channels.
+    light: Option<nfs_assets::car_light::CarMaterialLight>,
+    /// Car wheel pass (`R3DCarLOD_DrawParts` 0x43c830 with mask 0x20, recorded:
+    /// replay-car-wheel-draw.py): 1 = a `CarWheel` page of the tyre / rim parts, 2 = another
+    /// `CarWheel` page (the `WheelShadow*` quads), 0 = everything else. See [`WheelPass`].
+    wheel_pass: WheelPass,
+}
+
+/// Where a car material is drawn in the original's exterior passes (0x444e00): body parts
+/// (mask 0x50) first, then the wheels pass (0x20): the wheel parts in part order, each part's
+/// `pr` groups in index order, then the four `WheelShadow*` quads, with no distance sort
+/// (recorded: `tests/original_car_wheel_state.rs`). The shadow quads lie just outside the
+/// tyre's outer face and write depth (BlendTest): drawn before the tyre they hid it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum WheelPass {
+    #[default]
+    Body,
+    Wheel,
+    Shadow,
 }
 
 /// A prop instance draw call: model matrix + range of mesh indices to draw.
@@ -582,20 +641,31 @@ struct CarMorph {
 
 /// Body-space vertices of a scene mesh (like the `set_car_model` loop).
 fn body_vertices(mesh: &nfs_assets::Mesh) -> Vec<GpuVertex> {
+    let origin = car_body_point(mesh.part.map_or([0.0; 3], |p| p.origin));
+    mesh.vertices.iter().map(|v| car_gpu_vertex(v, origin)).collect()
+}
+
+/// Scene mesh coordinates of a car to body space (the scale and handedness of the car draw).
+fn car_body_point(p: [f32; 3]) -> Vec3 {
     const CAR_SCALE: f32 = 5.0;
-    mesh.vertices
-        .iter()
-        .map(|v| GpuVertex {
-            position: [
-                -v.position[0] * CAR_SCALE,
-                v.position[1] * CAR_SCALE,
-                -v.position[2] * CAR_SCALE,
-            ],
-            normal: [-v.normal[0], v.normal[1], -v.normal[2]],
-            uv: v.uv,
-            color: v.color,
-        })
-        .collect()
+    Vec3::new(-p[0] * CAR_SCALE, p[1] * CAR_SCALE, -p[2] * CAR_SCALE)
+}
+
+/// A car vertex in body space. `sky` is the point the planar sky map's swapped loop projects
+/// (0x445dca..0x445e4e: `k·position + normal` in the part's model space): with the part's
+/// model origin `origin` (body space), `k·(p − origin) + n + origin`, so that the model matrix
+/// maps it as the original's model matrix maps `k·p + n` (`car_light::sky_uv_path`).
+fn car_gpu_vertex(v: &nfs_assets::Vertex, origin: Vec3) -> GpuVertex {
+    let p = car_body_point(v.position);
+    let n = Vec3::new(-v.normal[0], v.normal[1], -v.normal[2]);
+    let k = nfs_assets::car_env::NORMAL_PUSH;
+    GpuVertex {
+        position: p.to_array(),
+        normal: n.to_array(),
+        uv: v.uv,
+        color: v.color,
+        sky: ((p - origin) * k + n + origin).to_array(),
+    }
 }
 
 /// GPU mesh whose vertex buffer can be rewritten each frame.
@@ -617,7 +687,29 @@ fn dynamic_car_mesh(device: &wgpu::Device, mesh: &nfs_assets::Mesh) -> GpuMesh {
         count: mesh.indices.len() as u32,
         material: mesh.material,
         center,
+        sky: sky_group(mesh),
     }
+}
+
+/// The geometry of a car `pr` group the sky-map path test needs (`car_light::unclipped`):
+/// its CRP article, its triangles in the part's model axes (body space with x negated: the
+/// original's `vt` plus the part's `tr`), its body-space points.
+pub(crate) struct SkyGroup {
+    article: usize,
+    triangles: Vec<[[f32; 3]; 3]>,
+    points: Vec<Vec3>,
+}
+
+fn sky_group(mesh: &nfs_assets::Mesh) -> Option<std::sync::Arc<SkyGroup>> {
+    let part = mesh.part?;
+    let body: Vec<Vec3> = mesh.vertices.iter().map(|v| car_body_point(v.position)).collect();
+    let model = |p: Vec3| [-p.x, p.y, p.z];
+    let triangles = mesh
+        .indices
+        .chunks_exact(3)
+        .filter_map(|t| Some([model(*body.get(t[0] as usize)?), model(*body.get(t[1] as usize)?), model(*body.get(t[2] as usize)?)]))
+        .collect();
+    Some(std::sync::Arc::new(SkyGroup { article: part.article, triangles, points: body }))
 }
 
 struct CarRenderState {
@@ -631,6 +723,8 @@ struct CarRenderState {
     materials: Vec<GpuMaterial>,
     chassis_mesh_indices: Vec<usize>,
     wheels: Vec<CarWheelRender>,
+    /// The `WheelShadow*` quads (wheels pass, after the wheels; not in `chassis_mesh_indices`).
+    wheel_shadow_mesh_indices: Vec<usize>,
     /// Source body bounds in driving coordinates, before the physics adapter.
     body_bounds: Option<[Vec3; 2]>,
     /// In-car parts drawn instead of the car in BumperCam2 (`docs/re/cockpit.md`).
@@ -769,6 +863,7 @@ impl CarDamageRender {
                     count: gpu.count,
                     material: gpu.material,
                     center: gpu.center,
+                    sky: gpu.sky.clone(),
                 };
                 (slot, (vertices, mesh))
             })
@@ -870,7 +965,7 @@ pub struct Renderer {
     pub height: u32,
     camera_buffer: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
-    pipelines: BTreeMap<(bool, bool, i32), wgpu::RenderPipeline>,
+    pipelines: BTreeMap<(u8, bool, i32), wgpu::RenderPipeline>,
     meshes: Vec<GpuMesh>,
     static_mesh_count: usize,
     materials: Vec<GpuMaterial>,
@@ -1028,6 +1123,24 @@ pub struct Renderer {
     pub stunt_detector: Option<nfs_game::factory_driver::StuntDetector>,
     /// Car glares and shadows (`docs/re/lighting.md`).
     effects: crate::effects::Effects,
+    /// `.env` texture array and sampler of the track (planar sky-map layer).
+    env: (wgpu::TextureView, wgpu::Sampler),
+    /// `.env` layer by lower-case texture name.
+    env_layers: std::collections::BTreeMap<String, u32>,
+    /// `.map` sections for the car's sky-map layer (0x4409d0).
+    env_sections: Vec<nfs_assets::car_env::EnvSection>,
+    /// Debug switch of the car's sky-map layer (browser `toggle_env_map`).
+    pub env_map_on: bool,
+    /// Debug alpha multiplier of the car's sky-map layer (1 = original; key N, `?envboost=`).
+    pub env_boost: f32,
+    /// Largest alpha (0..255) of each `.env` layer, for the debug readout.
+    env_max_alpha: Vec<u8>,
+    /// Last sky-map state of the player car: node, section start, layers, offsets.
+    env_debug: std::cell::RefCell<String>,
+    /// Sky-map light state and position (scene) of the car being drawn (`begin_car_env`).
+    env_car: std::cell::Cell<Option<(nfs_assets::car_env::EnvLight, Vec3)>>,
+    /// Road colour and covered flag of the car being drawn (`begin_car_env`).
+    car_light_inputs: std::cell::Cell<Option<([f32; 4], bool)>>,
     /// Sun sprite and lens flare (`Sun_Draw` 0x460290, `Flare_Draw` 0x460460).
     sun_flare: crate::sun::SunFlareGpu,
     /// Sun point of the track's sky config (`Sky_SunPosition` 0x461090), scene axes.
@@ -1360,8 +1473,26 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // Track `.env` textures of the planar sky-map layer (0x445b10), one per layer.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
+        let env = env_texture_array(&device, &queue, &scene.env_textures);
         let specular_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("specular map sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -1370,7 +1501,7 @@ impl Renderer {
         });
         let no_specular = upload_texture(&device, &queue, 1, 1, &[0, 0, 0, 0]);
         let camera_group =
-            camera_bind_group(&device, &camera_layout, &camera_buffer, &no_specular, &specular_sampler);
+            camera_bind_group(&device, &camera_layout, &camera_buffer, &no_specular, &specular_sampler, &env);
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("material"),
             entries: &[
@@ -1392,7 +1523,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -1446,6 +1577,7 @@ impl Renderer {
                 if material.paintable { 1.0 } else { 0.0 },
                 if material.prelit { 1.0 } else { 0.0 },
                 0.0, 0.0, 0.0, 0.0, // anim: uv offset
+                0.0, 0.0, 0.0, 0.0, // light: not a car material
             ];
             let color = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(&material.name),
@@ -1484,6 +1616,8 @@ impl Renderer {
                 alpha_cutoff: material.alpha_cutoff,
                 double_sided: material.double_sided,
                 depth_bias: material.depth_bias,
+                light: material.light,
+                wheel_pass: WheelPass::Body,
             });
         }
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1497,11 +1631,11 @@ impl Renderer {
         });
         let mut pipelines = BTreeMap::new();
         let pipeline_factory = MeshPipelineFactory { shader, layout, format };
-        let make_pipeline = |blend: bool, double_sided: bool, depth_bias: i32| {
+        let make_pipeline = |blend: u8, double_sided: bool, depth_bias: i32| {
             pipeline_factory.create(&device, blend, double_sided, depth_bias)
         };
         for material in &scene.materials {
-            let blend = material.alpha_mode == AlphaMode::Blend;
+            let blend = pipe_mode(material.alpha_mode);
             let double_sided = material.double_sided;
             let key = (blend, double_sided, material.depth_bias);
             pipelines
@@ -1509,11 +1643,11 @@ impl Renderer {
                 .or_insert_with(|| make_pipeline(blend, double_sided, material.depth_bias));
         }
         pipelines
-            .entry((false, false, 0))
-            .or_insert_with(|| make_pipeline(false, false, 0));
+            .entry((0, false, 0))
+            .or_insert_with(|| make_pipeline(0, false, 0));
         pipelines
-            .entry((true, false, 0))
-            .or_insert_with(|| make_pipeline(true, false, 0));
+            .entry((1, false, 0))
+            .or_insert_with(|| make_pipeline(1, false, 0));
         let mut meshes = Vec::new();
         for mesh in &scene.meshes {
             if mesh.vertices.is_empty() || mesh.indices.is_empty() {
@@ -1535,6 +1669,7 @@ impl Renderer {
                     normal: v.normal,
                     uv: v.uv,
                     color: v.color,
+                    sky: v.position,
                 })
                 .collect();
             let center = mesh
@@ -1557,6 +1692,7 @@ impl Renderer {
                 count: mesh.indices.len() as u32,
                 material: mesh.material,
                 center,
+                sky: None,
             });
         }
         let static_mesh_count = scene
@@ -1864,6 +2000,10 @@ impl Renderer {
                     0.0,
                     0.0,
                     0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
                 ];
                 let color_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("procedural car color"),
@@ -1898,6 +2038,8 @@ impl Renderer {
                     alpha_cutoff: 0.0,
                     double_sided: false,
                     depth_bias: 0,
+                    light: None,
+                    wheel_pass: WheelPass::Body,
                 });
             }
 
@@ -1911,6 +2053,7 @@ impl Renderer {
                         normal: v.normal,
                         uv: v.uv,
                         color: [1.0; 4],
+                        sky: v.pos,
                     })
                     .collect();
                 let center = vertices
@@ -1932,6 +2075,7 @@ impl Renderer {
                     count: part.indices.len() as u32,
                     material: idx,
                     center,
+                    sky: None,
                 });
             }
             car_render = Some(CarRenderState {
@@ -1939,6 +2083,7 @@ impl Renderer {
                 materials: car_materials,
                 chassis_mesh_indices: (0..geom.parts.len()).collect(),
                 wheels: Vec::new(),
+                wheel_shadow_mesh_indices: Vec::new(),
                 body_bounds: None,
                 in_car: Vec::new(),
                 driver: Vec::new(),
@@ -2084,7 +2229,7 @@ impl Renderer {
             topology: topology_renderer,
             show_topology: false,
             show_collision_boxes: false,
-            car_reflection: false,
+            car_reflection: true,
             box_overlay: box_overlay_init,
             road_surface: scene.road_surface.clone(),
             road_edges,
@@ -2175,6 +2320,20 @@ impl Renderer {
             mission_elapsed_time: 0.0,
             stunt_detector: None,
             effects,
+            env,
+            env_layers: env_layer_names(&scene.env_textures),
+            env_sections: scene.env_sections.clone(),
+            env_map_on: true,
+            env_boost: 1.0,
+            env_max_alpha: scene
+                .env_textures
+                .iter()
+                .filter(|t| t.width == ENV_SIZE && t.height == ENV_SIZE && t.rgba.len() == (ENV_SIZE * ENV_SIZE * 4) as usize)
+                .map(|t| t.rgba.iter().skip(3).step_by(4).copied().max().unwrap_or(0))
+                .collect(),
+            env_debug: std::cell::RefCell::new(String::new()),
+            env_car: std::cell::Cell::new(None),
+            car_light_inputs: std::cell::Cell::new(None),
             sun_flare,
             sun_position: scene.sun_position.map(Vec3::from),
             flare: None,
@@ -2403,77 +2562,160 @@ impl Renderer {
             return;
         }
 
-        let uniform = self.car_uniform(model_matrix);
-        self.queue
-            .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
-
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(label),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            pass.set_bind_group(0, &self.camera_group, &[]);
-            // Opaque and masked parts first, then the blended ones (glass) far to near,
-            // so the interior behind a window is not drawn over the window.
-            let eye = self.camera.eye();
-            let blended = |i: &usize| {
-                mesh_at(*i).is_some_and(|m| {
-                    materials.get(m.material).is_some_and(|mat| mat.alpha_mode == AlphaMode::Blend)
-                })
-            };
-            let mut order: Vec<usize> = mesh_indices.iter().copied().filter(|i| !blended(i)).collect();
-            let mut glass: Vec<usize> = mesh_indices.iter().copied().filter(blended).collect();
-            let distance = |i: &usize| {
-                mesh_at(*i).map_or(0.0, |m| model_matrix.transform_point3(m.center).distance_squared(eye))
-            };
-            glass.sort_by(|a, b| distance(b).total_cmp(&distance(a)));
-            order.extend(glass);
-            for &mesh_index in &order {
-                let Some(mesh) = mesh_at(mesh_index) else {
-                    continue;
-                };
-                if mesh.material >= materials.len() {
-                    continue;
+        let mut uniform = self.car_uniform(model_matrix);
+        self.apply_env_map(&mut uniform);
+        let _ = label;
+        // Opaque and masked parts first, then the blended ones (glass) far to near,
+        // so the interior behind a window is not drawn over the window.
+        let eye = self.camera.eye();
+        let blended = |i: &usize| {
+            mesh_at(*i).is_some_and(|m| {
+                materials.get(m.material).is_some_and(|mat| is_blended(mat.alpha_mode))
+            })
+        };
+        let swapped = self.sky_swapped(&mesh_at, materials, model_matrix, mesh_indices, uniform.env_layers[3] > 0.5);
+        let mut order: Vec<usize> = mesh_indices.iter().copied().filter(|i| !blended(i)).collect();
+        // Opaque order does not matter (depth test): the swapped groups go last, so the
+        // planar sky map needs at most one uniform change for them.
+        order.sort_by_key(|i| swapped.contains(i));
+        let mut glass: Vec<usize> = mesh_indices.iter().copied().filter(blended).collect();
+        let distance = |i: &usize| {
+            mesh_at(*i).map_or(0.0, |m| model_matrix.transform_point3(m.center).distance_squared(eye))
+        };
+        let pass = |i: &usize| {
+            mesh_at(*i)
+                .and_then(|m| materials.get(m.material))
+                .map_or(WheelPass::Body, |m| m.wheel_pass)
+        };
+        // Blended body parts far to near; the wheel pages as the original's wheels pass draws
+        // them (wheel parts, then the shadow quads, each in `pr` order: no sort).
+        glass.sort_by(|a, b| {
+            pass(a).cmp(&pass(b)).then_with(|| {
+                if pass(a) == WheelPass::Body {
+                    distance(b).total_cmp(&distance(a))
+                } else {
+                    a.cmp(b)
                 }
-                let material = &materials[mesh.material];
-                let pipeline_key = (
-                    material.alpha_mode == AlphaMode::Blend,
-                    material.double_sided,
-                    material.depth_bias,
-                );
-                let pipeline = self
-                    .pipelines
-                    .get(&pipeline_key)
-                    .or_else(|| self.pipelines.get(&(pipeline_key.0, false, 0)))
-                    .or_else(|| self.pipelines.get(&(false, false, 0)));
-                if let Some(pipeline) = pipeline {
-                    pass.set_pipeline(pipeline);
-                    pass.set_bind_group(1, &material.group, &[]);
-                    pass.set_vertex_buffer(0, mesh.vertex.slice(..));
-                    pass.set_index_buffer(mesh.index.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.count, 0, 0..1);
+            })
+        });
+        order.extend(glass);
+        // Runs of meshes with the same sky-map loop (`env_axis_v.w`: 1 = the swapped operands
+        // of 0x445dca, `car_light::sky_uv_path`), one uniform write and pass each.
+        let mut start = 0;
+        while start < order.len() {
+            let flag = swapped.contains(&order[start]);
+            let end = order[start..].iter().position(|i| swapped.contains(i) != flag).map_or(order.len(), |k| start + k);
+            uniform.env_axis_v[3] = if flag { 1.0 } else { 0.0 };
+            self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(label),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                pass.set_bind_group(0, &self.camera_group, &[]);
+                for &mesh_index in &order[start..end] {
+                    let Some(mesh) = mesh_at(mesh_index) else {
+                        continue;
+                    };
+                    if mesh.material >= materials.len() {
+                        continue;
+                    }
+                    let material = &materials[mesh.material];
+                    let pipeline_key = (
+                        pipe_mode(material.alpha_mode),
+                        material.double_sided,
+                        material.depth_bias,
+                    );
+                    let pipeline = self
+                        .pipelines
+                        .get(&pipeline_key)
+                        .or_else(|| self.pipelines.get(&(pipeline_key.0, false, 0)))
+                        .or_else(|| self.pipelines.get(&(0, false, 0)));
+                    if let Some(pipeline) = pipeline {
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(1, &material.group, &[]);
+                        pass.set_vertex_buffer(0, mesh.vertex.slice(..));
+                        pass.set_index_buffer(mesh.index.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..mesh.count, 0, 0..1);
+                    }
+                }
+            }
+            self.queue.submit([encoder.finish()]);
+            start = end;
+        }
+        if order.is_empty() {
+            self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
+        }
+    }
+
+    /// The car groups whose planar sky map takes the swapped operands this frame: the method
+    /// has the index channel (`mt` flags 0x10000) and the group's draw-context flag 0x100 is
+    /// clear (`car_light::unclipped`): some polygon of the group faces away from the eye
+    /// (methods with the plane channel, 0x449390, recorded) or, with experimental-original-port,
+    /// some vertex of the part is outside the view (0x540bc0, read; the default build takes
+    /// every part as inside: A274).
+    fn sky_swapped<'m>(
+        &self,
+        mesh_at: &dyn Fn(usize) -> Option<&'m GpuMesh>,
+        materials: &[GpuMaterial],
+        model_matrix: Mat4,
+        mesh_indices: &[usize],
+        env_on: bool,
+    ) -> BTreeSet<usize> {
+        let mut out = BTreeSet::new();
+        if !env_on {
+            return out;
+        }
+        let eye_body = model_matrix.inverse().transform_point3(self.camera.eye());
+        let eye_model = [-eye_body.x, eye_body.y, eye_body.z];
+        let view_projection = Mat4::from_cols_array_2d(&self.camera.uniform(self.width, self.height).matrix) * model_matrix;
+        let mut outside: BTreeMap<usize, bool> = BTreeMap::new();
+        if cfg!(feature = "experimental-original-port") {
+            for &i in mesh_indices {
+                if let Some(g) = mesh_at(i).and_then(|m| m.sky.as_ref()) {
+                    let o = outside.entry(g.article).or_insert(false);
+                    if !*o {
+                        *o = g.points.iter().any(|p| {
+                            let c = view_projection * p.extend(1.0);
+                            !(c.x.abs() <= c.w && c.y.abs() <= c.w && c.z >= 0.0 && c.z <= c.w)
+                        });
+                    }
                 }
             }
         }
-        self.queue.submit([encoder.finish()]);
+        for &i in mesh_indices {
+            let Some(mesh) = mesh_at(i) else { continue };
+            let (Some(g), Some(light)) = (mesh.sky.as_ref(), materials.get(mesh.material).and_then(|m| m.light)) else {
+                continue;
+            };
+            if !light.indexed {
+                continue;
+            }
+            let inside = !outside.get(&g.article).copied().unwrap_or(false);
+            let back = light.plane_test && nfs_assets::car_light::any_back_face(&g.triangles, eye_model);
+            if !nfs_assets::car_light::unclipped(inside, light.plane_test, back) {
+                out.insert(i);
+            }
+        }
+        out
     }
 
     /// Drawn box centre and forward (scene axes) of the original car, for telemetry.
@@ -2893,8 +3135,8 @@ impl Renderer {
             order.sort_by(|&a, &b| {
                 let a = &self.meshes[a];
                 let b = &self.meshes[b];
-                let ta = self.materials[a.material].alpha_mode == AlphaMode::Blend;
-                let tb = self.materials[b.material].alpha_mode == AlphaMode::Blend;
+                let ta = is_blended(self.materials[a.material].alpha_mode);
+                let tb = is_blended(self.materials[b.material].alpha_mode);
                 ta.cmp(&tb).then_with(|| {
                     if ta {
                         b.center
@@ -2910,7 +3152,7 @@ impl Renderer {
                 let material = &self.materials[mesh.material];
                 pass.set_pipeline(
                     &self.pipelines[&(
-                        material.alpha_mode == AlphaMode::Blend,
+                        pipe_mode(material.alpha_mode),
                         material.double_sided,
                         material.depth_bias,
                     )],
@@ -2972,7 +3214,7 @@ impl Renderer {
                         let material = &self.materials[mesh.material];
                         pass.set_pipeline(
                             &self.pipelines[&(
-                                material.alpha_mode == AlphaMode::Blend,
+                                pipe_mode(material.alpha_mode),
                                 material.double_sided,
                                 material.depth_bias,
                             )],
@@ -3078,6 +3320,7 @@ impl Renderer {
                                             .to_array(),
                                         uv: p.uv,
                                         color: p.color,
+                                        sky: Vec3::from(p.sky).lerp(Vec3::from(q.sky), t).to_array(),
                                     })
                                     .collect();
                                 self.queue.write_buffer(&dynamic.vertex, 0, bytemuck::cast_slice(&blended));
@@ -3159,6 +3402,15 @@ impl Renderer {
                 } else {
                     car.view_mode == crate::arcade::DriveViewMode::Bumper
                 };
+            // The player car's sky-map light state (0x43a560) for all its meshes.
+            let player_origin = match self.original_vehicle.as_ref().filter(|_| self.original_active()) {
+                Some(v) => self.drawn_body_matrix(&v.car).w_axis.truncate(),
+                None => match (&self.sim_car, self.sim_mode) {
+                    (Some(sim), true) => sim.body.transform_matrix().w_axis.truncate(),
+                    _ => car.model_matrix().w_axis.truncate(),
+                },
+            };
+            self.begin_car_env(None, player_origin);
             if self.mirror_pass {
                 // Mirror view: the player's own car is skipped, the opponents below are drawn.
             } else if bumper_view && self.sim_mode {
@@ -3198,6 +3450,7 @@ impl Renderer {
                         &wheel.mesh_indices,
                     );
                 }
+                self.draw_car_meshes(target, "original car wheel shadows", car_render, body_matrix, &car_render.wheel_shadow_mesh_indices);
             } else if let (Some(sim), true) = (&self.sim_car, self.sim_mode) {
                 let body_matrix = sim.body.transform_matrix()
                     * Mat4::from_translation(car_chassis_adapter_body(sim, car_render));
@@ -3232,6 +3485,7 @@ impl Renderer {
                         &wheel.mesh_indices,
                     );
                 }
+                self.draw_car_meshes(target, "sim car wheel shadows", car_render, body_matrix, &car_render.wheel_shadow_mesh_indices);
             } else {
                 let all_meshes: Vec<usize> = car_render.visible();
                 self.draw_car_body(
@@ -3245,8 +3499,10 @@ impl Renderer {
                 );
             }
 
+            self.end_car_env();
             // Draw AI opponent vehicles on track with the same visible model.
             for (slot, ai) in self.ai_opponents.iter().enumerate() {
+                self.begin_car_env(Some(slot), Vec3::from(ai.position));
                 // Each opponent's own paint; the player's goes back after the loop.
                 if let Some(paint) = self.race_options.opponent_paints.get(slot) {
                     self.paint_car(car_render, *paint);
@@ -3287,6 +3543,8 @@ impl Renderer {
                         &wheel.mesh_indices,
                     );
                 }
+                self.draw_car_meshes(target, "ai wheel shadows", car_render, model_matrix, &car_render.wheel_shadow_mesh_indices);
+                self.end_car_env();
             }
 
             if let Some(paint) = self.race_options.player_paint {
@@ -4172,7 +4430,7 @@ impl Renderer {
     fn scene_uniform(&self) -> CameraUniform {
         let mut uniform = self.camera.uniform(self.width, self.height);
         if let Some(lighting) = &self.car_lighting {
-            lighting.apply(&mut uniform, [1.0; 3]);
+            lighting.apply(&mut uniform, [1.0; 4], false);
             uniform.specular[3] = if self.car_reflection { 1.0 } else { 0.0 };
         }
         self.apply_fog(&mut uniform);
@@ -4254,22 +4512,176 @@ impl Renderer {
         }
     }
 
+    /// Sky-map light state of a car this frame (the sky-map part of `R3DCar_UpdateLighting`
+    /// 0x43a560, recorded: `nfs_assets::car_env::update_light`): `ai_slot` None is the player.
+    /// Inputs from the original vehicle runtime: `car+0x330`, the locator node `car+8`, the node
+    /// frame `car+0x3b8`, covered road from 0x473330 on the locator (`overhead_flags` with the
+    /// locator's cell cache). Returns the light state and the car position (scene axes).
+    ///
+    /// Without the original vehicle (arcade and prototype modes, AI without the original field)
+    /// the car's nearest track node and that node's frame stand in (A274).
+    fn env_light(&self, ai_slot: Option<usize>) -> Option<(nfs_assets::car_env::EnvLight, String)> {
+        use nfs_assets::physics::original_adapter::to_original;
+        let track = self.original_ai_track.as_ref()?;
+        let nodes = &track.nodes;
+        let vehicle = match ai_slot {
+            None => self.original_vehicle.as_ref().filter(|_| self.original_active()),
+            Some(slot) => self.original_ai.as_ref().and_then(|f| f.cars.get(slot)).map(|c| &c.vehicle),
+        };
+        let car = match vehicle {
+            Some(v) => {
+                let node = v.locator.track.node_00;
+                let covered = self
+                    .road_surface
+                    .as_ref()
+                    .and_then(|s| s.original_arena())
+                    .map(|(tree, polygons)| {
+                        tree.overhead_flags(polygons, v.car.position_330, v.locator.owner.node).0 & 0xc000 != 0
+                    })
+                    .unwrap_or(false);
+                crate::env_map::env_car(&v.car, node, covered, nodes)?
+            }
+            None => {
+                // A274: no original runtime: the nearest node and its frame.
+                if !cfg!(feature = "experimental-original-port") {
+                    return None;
+                }
+                let pos = match ai_slot {
+                    None => self.car.as_ref().map(|c| c.model_matrix().w_axis.truncate())?,
+                    Some(slot) => Vec3::from(self.ai_opponents.get(slot)?.position),
+                };
+                let p = to_original(pos);
+                let (k, n) = nodes.nodes.iter().enumerate().min_by(|a, b| {
+                    let da = Vec3::from(a.1.pos_04).distance_squared(Vec3::from(p));
+                    let db = Vec3::from(b.1.pos_04).distance_squared(Vec3::from(p));
+                    da.total_cmp(&db)
+                })?;
+                nfs_assets::car_env::EnvCar {
+                    position: p,
+                    node: k as i16,
+                    covered: false,
+                    node_pos: n.pos_04,
+                    node_lat: n.lateral_28,
+                    node_fwd: n.forward_1c,
+                    frame: [n.lateral_28, n.up_10, n.forward_1c],
+                }
+            }
+        };
+        let light = nfs_assets::car_env::update_light(&self.env_sections, &car, true);
+        let sel = nfs_assets::car_env::select_section(&self.env_sections, i32::from(car.node));
+        let names: Vec<String> = light
+            .slots
+            .iter()
+            .map(|t| {
+                t.map_or("-".to_string(), |c| {
+                    let name = String::from_utf8_lossy(&c.to_le_bytes()).trim_end().to_string();
+                    let alpha = self
+                        .env_layers
+                        .get(&name.to_ascii_lowercase())
+                        .and_then(|&l| self.env_max_alpha.get(l as usize))
+                        .map_or("-".to_string(), |a| a.to_string());
+                    format!("{name}(a{alpha})")
+                })
+            })
+            .collect();
+        let report = format!(
+            "node {} sec {} {} covered {} o {:.2},{:.2}{}{}",
+            car.node,
+            sel.map_or("-".to_string(), |i| format!("{}..{}", self.env_sections[i].start, self.env_sections[i].end)),
+            names.join(" "),
+            car.covered,
+            light.offsets[0],
+            light.offsets[1],
+            if vehicle.is_none() { " (nearest node, A274)" } else { "" },
+            if self.env_boost != 1.0 { format!(" x{}", self.env_boost) } else { String::new() }
+        );
+        Some((light, report))
+    }
+
+    /// Set the sky-map state of the car about to be drawn (`ai_slot` None: the player);
+    /// `draw_gpu_meshes_with` applies it to every mesh of that car until [`Self::end_car_env`].
+    fn begin_car_env(&self, ai_slot: Option<usize>, origin: Vec3) {
+        self.car_light_inputs.set(Some(self.light_inputs_at(origin)));
+        let state = self.env_map_on.then(|| self.env_light(ai_slot)).flatten();
+        if ai_slot.is_none() {
+            *self.env_debug.borrow_mut() = state.as_ref().map_or("off".to_string(), |(_, r)| r.clone());
+        }
+        self.env_car.set(state.map(|(light, _)| (light, origin)));
+    }
+
+    fn end_car_env(&self) {
+        self.env_car.set(None);
+        self.car_light_inputs.set(None);
+    }
+
+    /// The planar sky-map layer (`R3DSkyMapTextureLayer` 0x445b10) of the current car into the
+    /// camera uniform: texture-array layers of the slot FourCCs (exact `.env` names), the
+    /// projection and the car's node frame. Not in the mirror view (camera type 1: light state
+    /// `+0x190`, 0x43ad4e, recorded early return of 0x445b10).
+    fn apply_env_map(&self, uniform: &mut CameraUniform) {
+        let Some((light, origin)) = self.env_car.get() else {
+            return;
+        };
+        if self.mirror_pass {
+            return;
+        }
+        let layer = |k: usize| {
+            light.slots[k]
+                .and_then(|c| {
+                    let name = String::from_utf8_lossy(&c.to_le_bytes()).trim_end().to_ascii_lowercase();
+                    self.env_layers.get(&name).copied()
+                })
+                .map_or(-1.0, |l| l as f32)
+        };
+        let u = crate::env_map::uniform(&light);
+        uniform.env_layers = [layer(0), layer(1), layer(2), 1.0];
+        uniform.env_proj = u.proj;
+        uniform.env_origin = [origin.x, origin.y, origin.z, u.push];
+        uniform.env_axis_u = [u.axis_u.x, u.axis_u.y, u.axis_u.z, self.env_boost];
+        uniform.env_axis_v = [u.axis_v.x, u.axis_v.y, u.axis_v.z, 0.0];
+    }
+
+    /// Debug: the player car's sky-map layer state of the last frame.
+    pub fn env_map_report(&self) -> String {
+        self.env_debug.borrow().clone()
+    }
+
     /// Camera uniform for a car at `model`, lit with the road colour under it.
     fn car_uniform(&self, model: Mat4) -> CameraUniform {
         let mut uniform = self.camera.uniform(self.width, self.height);
         if let Some(lighting) = &self.car_lighting {
-            let road = self
-                .shade_grid
-                .as_ref()
-                .and_then(|grid| grid.sample(model.w_axis.truncate()))
-                .map(crate::shade_sample::desaturate)
-                .unwrap_or([1.0; 3]);
-            lighting.apply(&mut uniform, road);
+            let (road, covered) = self
+                .car_light_inputs
+                .get()
+                .unwrap_or_else(|| self.light_inputs_at(model.w_axis.truncate()));
+            lighting.apply(&mut uniform, road, covered);
             uniform.specular[3] = if self.car_reflection { 1.0 } else { 0.0 };
         }
         uniform.model = model.to_cols_array_2d();
         self.apply_fog(&mut uniform);
         uniform
+    }
+
+    /// Road colour `S` and covered road at a car position (scene axes), the per-car inputs of
+    /// `R3DCar_UpdateLighting` 0x43a560: `Road_SampleColour` 0x4746a0 on the original support
+    /// polygon there (recorded), the overhead query 0x473330 `& 0xc000` (recorded). Tracks
+    /// without the original support keep the nearest prelit track vertex (A23).
+    fn light_inputs_at(&self, origin: Vec3) -> ([f32; 4], bool) {
+        let p = nfs_assets::physics::original_adapter::to_original(origin);
+        let surface = self.road_surface.as_ref();
+        let road = surface.and_then(|s| s.original_road_colour(p)).unwrap_or_else(|| {
+            let [r, g, b] = self
+                .shade_grid
+                .as_ref()
+                .and_then(|grid| grid.sample(origin))
+                .map(crate::shade_sample::desaturate)
+                .unwrap_or([1.0; 3]);
+            [1.0, r, g, b]
+        });
+        let covered = surface
+            .and_then(|s| s.original_arena())
+            .is_some_and(|(tree, polygons)| tree.overhead_flags(polygons, p, None).0 & 0xc000 != 0);
+        (road, covered)
     }
 
     /// Light groups of the player and AI cars (`R3DCar_UpdateLights` 0x439360).
@@ -4518,6 +4930,17 @@ impl Renderer {
         }
         self.restart_original_vehicle();
         hit.map_or(-1000.0, |h| h.height)
+    }
+
+    /// Debug (tools/browser-shot.mjs): start the car at track node `node`, facing along it.
+    pub fn debug_start_node(&mut self, node: usize) -> f32 {
+        use nfs_assets::physics::original_adapter::from_original;
+        let Some(n) = self.original_ai_track.as_ref().and_then(|t| t.nodes.nodes.get(node)) else {
+            return -1000.0;
+        };
+        let pos = from_original(n.pos_04);
+        let f = from_original(n.forward_1c);
+        self.debug_start([pos.x, pos.y + 1.0, pos.z], (-f.x).atan2(-f.z))
     }
 
     pub fn reset_car(&mut self) {
@@ -6841,7 +7264,7 @@ impl Renderer {
                         },
                         wgpu::BindGroupLayoutEntry {
                             binding: 2,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                             ty: wgpu::BindingType::Buffer {
                                 ty: wgpu::BufferBindingType::Uniform,
                                 has_dynamic_offset: false,
@@ -6865,6 +7288,11 @@ impl Renderer {
         }
 
         let mut car_materials = Vec::new();
+        let wheel_part_materials: BTreeSet<usize> = scene
+            .car_wheels
+            .iter()
+            .flat_map(|w| w.mesh_indices.iter().map(|&m| scene.meshes[m].material))
+            .collect();
         for (i, material) in scene.materials.iter().enumerate() {
             let view = match material.texture {
                 Some(idx) => texture_views.get(idx).unwrap_or(&white),
@@ -6878,12 +7306,9 @@ impl Renderer {
                 alpha_mode_code(material.alpha_mode),
                 material.alpha_cutoff,
                 if material.paintable { 1.0 } else { 0.0 },
-                // Light slot 1 for the interior (approximation A23: by render method).
                 // 3 + k = reflection layer with texture slot k (`CarExtEnv`, `CarWindow`).
                 if let Some(slot) = material.env_slot {
                     3.0 + f32::from(slot)
-                } else if material.name.ends_with(":CarInt") {
-                    2.0
                 } else {
                     0.0
                 },
@@ -6891,6 +7316,12 @@ impl Renderer {
                 0.0,
                 0.0,
                 0.0,
+                // light: `R3DLightLayer` slot, kA, kD of the `mt` record (0x446530, recorded:
+                // nfs_assets::car_light), w = 1 per-vertex original lighting.
+                material.light.map_or(0.0, |l| l.params.slot.min(2) as f32),
+                material.light.map_or(1.0, |l| l.params.ka),
+                material.light.map_or(1.0, |l| l.params.kd),
+                1.0,
             ];
             let color = self
                 .device
@@ -6927,6 +7358,14 @@ impl Renderer {
                 alpha_cutoff: material.alpha_cutoff,
                 double_sided: material.double_sided,
                 depth_bias: material.depth_bias,
+                light: material.light,
+                wheel_pass: if wheel_part_materials.contains(&i) {
+                    WheelPass::Wheel
+                } else if material.name.ends_with(":CarWheel") {
+                    WheelPass::Shadow
+                } else {
+                    WheelPass::Body
+                },
             });
         }
 
@@ -6944,20 +7383,7 @@ impl Renderer {
                 continue;
             }
             const CAR_SCALE: f32 = 5.0;
-            let vertices: Vec<GpuVertex> = mesh
-                .vertices
-                .iter()
-                .map(|v| GpuVertex {
-                    position: [
-                        -v.position[0] * CAR_SCALE,
-                        v.position[1] * CAR_SCALE,
-                        -v.position[2] * CAR_SCALE,
-                    ],
-                    normal: [-v.normal[0], v.normal[1], -v.normal[2]],
-                    uv: v.uv,
-                    color: v.color,
-                })
-                .collect();
+            let vertices: Vec<GpuVertex> = body_vertices(mesh);
             let material_name = scene
                 .materials
                 .get(mesh.material)
@@ -7004,6 +7430,7 @@ impl Renderer {
                 count: mesh.indices.len() as u32,
                 material: mesh.material,
                 center,
+                sky: sky_group(mesh),
             });
         }
 
@@ -7089,10 +7516,10 @@ impl Renderer {
                 .flat_map(|p| p.base.iter().copied())
                 .collect()
         };
-        let chassis_mesh_indices: Vec<usize> = chassis_mesh_indices
+        let (wheel_shadow_mesh_indices, chassis_mesh_indices): (Vec<usize>, Vec<usize>) = chassis_mesh_indices
             .into_iter()
             .filter(|i| !hidden.contains(i))
-            .collect();
+            .partition(|&i| car_materials[car_meshes[i].material].wheel_pass == WheelPass::Shadow);
         // Race meshes map raw CRP (x, y, z) to body (-x, y, z), see CAR_SCALE above.
         let intro = self.player_camera.intro_handle();
         self.player_camera = nfs_assets::camera::PlayerCamera::new(
@@ -7114,7 +7541,7 @@ impl Renderer {
         // Pipelines for the car's (blend, cull, z bias) combinations; without them the
         // draw fell back to bias 0 and the decals z-fought with the body.
         for m in &car_materials {
-            let key = (m.alpha_mode == AlphaMode::Blend, m.double_sided, m.depth_bias);
+            let key = (pipe_mode(m.alpha_mode), m.double_sided, m.depth_bias);
             if !self.pipelines.contains_key(&key) {
                 let pipeline = self.pipeline_factory.create(&self.device, key.0, key.1, key.2);
                 self.pipelines.insert(key, pipeline);
@@ -7125,6 +7552,7 @@ impl Renderer {
             materials: car_materials,
             chassis_mesh_indices,
             wheels,
+            wheel_shadow_mesh_indices,
             body_bounds: (body_min.is_finite()
                 && body_max.is_finite()
                 && (body_max - body_min).min_element() > 0.0)
@@ -7159,6 +7587,7 @@ impl Renderer {
                 &self.camera_buffer,
                 &view,
                 &self.specular_sampler,
+                &self.env,
             );
         }
         self.spark_emitter = scene
@@ -7443,11 +7872,26 @@ fn animation_seconds() -> f64 {
     }
 }
 
+/// Pipeline kind of a material: 0 opaque/masked, 1 blended without depth write (glass),
+/// 2 blended with depth write (`AlphaMode::BlendTest`: the shader discards alpha <= 10/255).
+fn pipe_mode(mode: AlphaMode) -> u8 {
+    match mode {
+        AlphaMode::Blend => 1,
+        AlphaMode::BlendTest => 2,
+        _ => 0,
+    }
+}
+
+fn is_blended(mode: AlphaMode) -> bool {
+    pipe_mode(mode) != 0
+}
+
 fn alpha_mode_code(mode: AlphaMode) -> f32 {
     match mode {
         AlphaMode::Opaque => 0.0,
         AlphaMode::Mask => 1.0,
         AlphaMode::Blend => 2.0,
+        AlphaMode::BlendTest => 3.0,
     }
 }
 
@@ -7475,17 +7919,18 @@ impl MeshPipelineFactory {
     fn create(
         &self,
         device: &wgpu::Device,
-        blend: bool,
+        blend_mode: u8,
         double_sided: bool,
         depth_bias: i32,
     ) -> wgpu::RenderPipeline {
+        let blend = blend_mode != 0;
         let (shader, layout, format) = (&self.shader, &self.layout, self.format);
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("car"), layout: Some(layout),
-            vertex: wgpu::VertexState { module: shader, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<GpuVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4] })] },
+            vertex: wgpu::VertexState { module: shader, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<GpuVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4, 4 => Float32x3] })] },
             fragment: Some(wgpu::FragmentState { module: shader, entry_point: Some("fs_main"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format, blend: if blend { Some(wgpu::BlendState::ALPHA_BLENDING) } else { None }, write_mask: wgpu::ColorWrites::ALL })] }),
             primitive: wgpu::PrimitiveState { cull_mode: if double_sided { None } else { Some(wgpu::Face::Back) }, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState { format: wgpu::TextureFormat::Depth32Float, depth_write_enabled: Some(!blend), depth_compare: Some(wgpu::CompareFunction::LessEqual), stencil: Default::default(), bias: depth_bias_state(depth_bias) }),
+            depth_stencil: Some(wgpu::DepthStencilState { format: wgpu::TextureFormat::Depth32Float, depth_write_enabled: Some(blend_mode != 1), depth_compare: Some(wgpu::CompareFunction::LessEqual), stencil: Default::default(), bias: depth_bias_state(depth_bias) }),
             multisample: Default::default(), multiview_mask: None, cache: None,
         })
     }
@@ -7533,6 +7978,7 @@ fn camera_bind_group(
     buffer: &wgpu::Buffer,
     specular: &wgpu::TextureView,
     sampler: &wgpu::Sampler,
+    env: &(wgpu::TextureView, wgpu::Sampler),
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("camera"),
@@ -7550,8 +7996,88 @@ fn camera_bind_group(
                 binding: 2,
                 resource: wgpu::BindingResource::Sampler(sampler),
             },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(&env.0),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::Sampler(&env.1),
+            },
         ],
     })
+}
+
+/// Lower-case name → array layer of the `.env` textures that fit a 64×64 layer.
+fn env_layer_names(textures: &[nfs_assets::Texture]) -> std::collections::BTreeMap<String, u32> {
+    textures
+        .iter()
+        .filter(|t| t.width == ENV_SIZE && t.height == ENV_SIZE && t.rgba.len() == (ENV_SIZE * ENV_SIZE * 4) as usize)
+        .enumerate()
+        .map(|(i, t)| (t.name.trim().to_ascii_lowercase(), i as u32))
+        .collect()
+}
+/// Size of the `.env` textures (all shipped ones are 64×64).
+const ENV_SIZE: u32 = 64;
+
+/// The `.env` textures as one texture array (layer order of `env_layer_names`) and a
+/// repeating sampler; one transparent layer when there are none.
+fn env_texture_array(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    textures: &[nfs_assets::Texture],
+) -> (wgpu::TextureView, wgpu::Sampler) {
+    let names = env_layer_names(textures);
+    let mut layers: Vec<&[u8]> = textures
+        .iter()
+        .filter(|t| t.width == ENV_SIZE && t.height == ENV_SIZE && t.rgba.len() == (ENV_SIZE * ENV_SIZE * 4) as usize)
+        .map(|t| t.rgba.as_slice())
+        .collect();
+    let empty = vec![0u8; (ENV_SIZE * ENV_SIZE * 4) as usize];
+    if layers.is_empty() {
+        layers.push(&empty);
+    }
+    debug_assert!(names.len() <= layers.len());
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("car env textures"),
+        size: wgpu::Extent3d { width: ENV_SIZE, height: ENV_SIZE, depth_or_array_layers: layers.len() as u32 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (i, rgba) in layers.iter().enumerate() {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 0, y: 0, z: i as u32 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            rgba,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * ENV_SIZE), rows_per_image: Some(ENV_SIZE) },
+            wgpu::Extent3d { width: ENV_SIZE, height: ENV_SIZE, depth_or_array_layers: 1 },
+        );
+    }
+    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    // 0x4408c0 + 0x536240 -> dx7z (recorded): ADDRESS WRAP, MAG / MIN LINEAR, MIP NONE.
+    let s = nfs_assets::car_env::ENV_SAMPLER;
+    let address = if s.wrap { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge };
+    let filter = if s.linear { wgpu::FilterMode::Linear } else { wgpu::FilterMode::Nearest };
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("car env sampler"),
+        address_mode_u: address,
+        address_mode_v: address,
+        mag_filter: filter,
+        min_filter: filter,
+        ..Default::default()
+    });
+    (view, sampler)
 }
 
 /// Brake pedal 0..1 as the original's brake byte (`car+0xd80`, 0..255).
@@ -8235,6 +8761,84 @@ mod sky_tests {
         let turned = drive_camera(Vec3::new(510.0, 3.0, -200.0)).sky_view();
         let east = turned.transform_vector3(Vec3::X);
         assert!(east.z < -0.99, "{east:?}");
+    }
+
+    /// car.wgsl `vs_main` lighting (f32, world axes) against the recorded 0x446530 colours of
+    /// the synthetic draws (nfs-assets fixtures/car-light.tsv): every channel within one step.
+    #[test]
+    fn shader_vertex_lighting_matches_recorded_0x446530_within_one_step() {
+        const FIXTURE: &str = include_str!("../../nfs-assets/tests/fixtures/car-light.tsv");
+        let f = |w: &str| f32::from_bits(u32::from_str_radix(w, 16).unwrap());
+        let mut state = None;
+        let mut checked = 0;
+        for line in FIXTURE.lines().filter(|l| !l.starts_with('#')) {
+            let c: Vec<&str> = line.splitn(4, '\t').collect();
+            if c.len() < 4 {
+                continue;
+            }
+            let x: std::collections::HashMap<&str, &str> = c[3].split(';').filter_map(|p| p.split_once('=')).collect();
+            match c[0] {
+                "light" => {
+                    let w: Vec<u32> = x["state"].split(',').map(|v| u32::from_str_radix(v, 16).unwrap()).collect();
+                    state = Some(nfs_assets::car_light::CarLightState::from_words(&w.try_into().unwrap(), false));
+                }
+                "vertex" if x["flags"] == "0" && x["index"] == "-" && x["skip"] == "-" => {
+                    let st = state.as_ref().unwrap();
+                    let p: Vec<&str> = x["param"].split(',').collect();
+                    let (ka, kd, slot) = (f(p[0]), f(p[1]), p[2].parse::<usize>().unwrap());
+                    if slot > 2 || kd <= 0.0 {
+                        continue;
+                    }
+                    let m: Vec<f32> = x["model"].split(',').map(f).collect();
+                    let rot = glam::Mat3::from_cols_array(&[m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]]);
+                    // Uniform: towards the light, ambient / diffuse of the slot (CarLighting::apply).
+                    let sun = -Vec3::new(st.light_dir[0], st.light_dir[1], st.light_dir[2]);
+                    let a = st.ambient[slot];
+                    let d = st.diffuse[slot];
+                    let bytes = |v: Vec3| v.to_array().map(|c| if c < -0.5 { 255.0 } else { c.round_ties_even().min(255.0) });
+                    for (n, want) in x["normals"].split('|').zip(x["colour"].split('|')) {
+                        let n: Vec<f32> = n.split(',').map(f).collect();
+                        let nw = (rot * Vec3::new(n[0], n[1], n[2])).normalize();
+                        let amb = Vec3::new(a[1], a[2], a[3]) * (ka * 255.0);
+                        let dot = nw.dot(sun) * 255.0;
+                        let got = if dot >= 0.0 { bytes(Vec3::new(d[1], d[2], d[3]) * kd * dot + amb) } else { bytes(amb) };
+                        let w = u32::from_str_radix(want, 16).unwrap();
+                        let want = [(w >> 16) & 255, (w >> 8) & 255, w & 255].map(|v| v as f32);
+                        for k in 0..3 {
+                            assert!((got[k] - want[k]).abs() <= 1.0, "{} {}: {got:?} vs {want:?}", c[1], c[2]);
+                        }
+                        checked += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(checked > 500, "{checked}");
+    }
+
+    #[test]
+    fn car_lighting_passes_the_reflection_alpha_scale() {
+        let q = |v: f32| [1.0, v, v, v];
+        let lighting = CarLighting {
+            header: nfs_assets::car_light::TrackLightHeader {
+                tint: q(0.7),
+                ambient: q(0.3),
+                interior: q(1.0),
+                interior_diffuse: q(1.0),
+                light_decal: q(1.0),
+            },
+            sun: [0.0, 10.0, 0.0, 1.0],
+        };
+        let mut uniform = CameraUniform::zeroed();
+        lighting.apply(&mut uniform, [1.0, 0.5, 0.5, 0.5], false);
+        assert_eq!(uniform.specular, [REFLECTION_ALPHA_SCALE, 0.0, 0.0, 1.0]);
+        assert!(REFLECTION_ALPHA_SCALE > 0.0 && REFLECTION_ALPHA_SCALE <= 1.0);
+        assert_eq!(uniform.ambient[0], [0.15, 0.15, 0.15, 1.0]);
+        assert_eq!(uniform.sun, [0.0, 1.0, 0.0, 1.0]);
+        // Covered road: the light comes from straight above whatever the sun.
+        let covered = CarLighting { sun: [5.0, -3.0, 1.0, 1.0], ..lighting };
+        covered.apply(&mut uniform, [1.0, 0.5, 0.5, 0.5], true);
+        assert_eq!(uniform.sun, [0.0, 1.0, 0.0, 1.0]);
     }
 
     #[test]

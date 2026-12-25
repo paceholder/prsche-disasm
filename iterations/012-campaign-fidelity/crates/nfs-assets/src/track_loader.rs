@@ -443,6 +443,8 @@ pub fn load_direction(files: &AssetFiles, track: &str, reverse: bool) -> Result<
         sky_weather: None,
         sun_position: None,
         flare: None,
+        env_textures: Vec::new(),
+        env_sections: Vec::new(),
         topology: None,
         road_surface: None,
         course: None,
@@ -538,6 +540,7 @@ pub fn load_direction(files: &AssetFiles, track: &str, reverse: bool) -> Result<
             prelit: true,
             uv_scroll: uv_animate_speed(&e.data),
             env_slot: None,
+            light: None,
             // The shadow decal texture has alpha 0 on its whole border and the sheet's UVs
             // run far outside 0..1 (-5..15 on canyon): clamped addressing fades each decal out
             // at its border, repeat shows the wrong tile as a hard cut along road polygons.
@@ -769,6 +772,7 @@ pub fn load_direction(files: &AssetFiles, track: &str, reverse: bool) -> Result<
             vertices: Vec::new(),
             indices: Vec::new(),
             material: m.material,
+            part: None,
         });
         let base_idx = entry.vertices.len() as u32;
         entry.vertices.extend(m.vertices);
@@ -1128,6 +1132,16 @@ pub fn load_direction(files: &AssetFiles, track: &str, reverse: bool) -> Result<
         }
     }
 
+    // --- Car environment textures (`<track>.env`, TrackLighting_Load 0x4409d0) ---
+    // Read from the decompile, not recorded (A274): loaded only with experimental-original-port.
+    let env_key = format!("{track}.env");
+    if let Some(data) = cfg!(feature = "experimental-original-port").then(|| find(files, &env_key).ok()).flatten() {
+        match crate::loader::fsh_textures(&env_key, data) {
+            Ok(textures) => scene.env_textures = textures,
+            Err(e) => scene.diagnostics.push(format!("ENV {env_key}: {e}")),
+        }
+    }
+
     // --- Track topology loading (.edg, .jnc, .map, .lsp) ---
     let edg_key = format!("{track}.edg");
     let jnc_key = format!("{track}.jnc");
@@ -1190,6 +1204,8 @@ pub fn load_direction(files: &AssetFiles, track: &str, reverse: bool) -> Result<
         }
 
         if let Some(data) = map_data {
+            // The car sky-map sections (0x4409d0, recorded: tests/original_car_env_map.rs).
+            scene.env_sections = crate::car_env::load_sections(data);
             match parse_map(data) {
                 Ok(map) => {
                     let sec_count = map.sections.len();
@@ -1574,6 +1590,7 @@ fn parse_mesh(
         vertices,
         indices,
         material,
+        part: None,
     })
 }
 

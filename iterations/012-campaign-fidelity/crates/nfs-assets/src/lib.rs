@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 pub mod audio;
 pub mod camera;
 pub mod car_damage;
+pub mod car_env;
+pub mod car_light;
 pub mod car_tint;
 pub mod cockpit;
 pub mod collision_box;
@@ -39,6 +41,17 @@ pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
     pub material: usize,
+    /// Car meshes: the CRP article and the scene position of its model origin (the part's
+    /// `tr` translation), for the per-group tests of the planar sky map (`car_light`).
+    pub part: Option<MeshPart>,
+}
+
+/// The CRP part a car mesh (one `pr` group) belongs to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeshPart {
+    pub article: usize,
+    /// Scene coordinates (as the mesh vertices) of the article's model origin.
+    pub origin: [f32; 3],
 }
 
 /// A car light glare: a `Glare*` CRP article with an `ef` record of type 5
@@ -211,6 +224,9 @@ pub enum AlphaMode {
     Opaque,
     Mask,
     Blend,
+    /// Blended and alpha-tested (texels of alpha <= 10/255 discarded), writes depth: the car
+    /// exterior overlays (render state `sR` blend + THRASH 0x24 = 10, z write).
+    BlendTest,
 }
 
 #[derive(Debug, Clone)]
@@ -233,6 +249,8 @@ pub struct Material {
     /// (`R3DSpecularTextureLayer` 0x445520), for materials whose render method has one
     /// (`CarExtEnv`, `CarWindow`); `None` otherwise.
     pub env_slot: Option<u8>,
+    /// Car materials: the light-layer parameters and method flags of the `mt` record.
+    pub light: Option<crate::car_light::CarMaterialLight>,
     /// Sampled with clamp-to-edge addressing instead of repeat (decal textures with a zero
     /// alpha border, the track shadow sheet).
     pub clamp_uv: bool,
@@ -452,6 +470,12 @@ pub struct Scene {
     /// Sun sprite and lens flare records of `Render/flare.dat` and `flarepos.dat`
     /// (`SunFlare_Init` 0x460780), loaded with a car.
     pub flare: Option<nfs_formats::FlareData>,
+    /// Environment textures of `<track>.env` (raw FSH names), drawn on cars by the
+    /// planar sky-map layer (`R3DSkyMapTextureLayer` 0x445b10) per `.map` section.
+    pub env_textures: Vec<Texture>,
+    /// Sections of `<track>.map` as `TrackLighting_Load` 0x4409d0 reads them
+    /// (`car_env::load_sections`, recorded).
+    pub env_sections: Vec<car_env::EnvSection>,
     /// Track topology (boundaries, junctions, map), if available.
     pub topology: Option<TrackTopology>,
     /// CPU-only support grid constructed from static road candidate geometry.
@@ -550,6 +574,8 @@ impl Default for Scene {
             sky_weather: None,
             sun_position: None,
             flare: None,
+            env_textures: Vec::new(),
+            env_sections: Vec::new(),
             topology: None,
             road_surface: None,
             course: None,

@@ -232,7 +232,7 @@ fn effect_textures(files: &AssetFiles) -> Result<Vec<Texture>, String> {
     Ok(out)
 }
 
-fn fsh_textures(name: &str, data: &[u8]) -> Result<Vec<Texture>, String> {
+pub(crate) fn fsh_textures(name: &str, data: &[u8]) -> Result<Vec<Texture>, String> {
     let images = nfs_formats::parse_fsh(data).map_err(|e| format!("{name}: {e}"))?;
     // parse_fsh lowercases names, but common.fsh has both `spik` and `SPIK`;
     // the original looks textures up by exact FourCC, so keep the raw names.
@@ -627,10 +627,40 @@ fn to_scene_coordinates(v: [f32; 3]) -> [f32; 3] {
 /// Alpha-test reference of the car parts (THRASH 0x24 = 10 in 0x43c830, compare GREATER).
 const CAR_ALPHA_REF: f32 = 10.0 / 255.0;
 
-fn alpha_mode(render: &str, tpg_bpp: u32, rgba: &[u8]) -> (AlphaMode, f32) {
+/// Exterior overlay materials (z bias < 0: the rear PORSCHE sign, the script, the plate, lamp
+/// decals) are drawn blended, alpha-tested at 10/255 and with depth write (`AlphaMode::BlendTest`)
+/// instead of alpha-tested only with `experimental-original-port`. Depth write is needed: the
+/// 964 sign lies within 0.5 mm of the lamp strip (same bias -3), and a blend without z write
+/// let the strip, drawn later by part-centre order, cover it.
+/// The original draws every car material with the `sR` block `{1, 2, 0, cull, bias, -1}`
+/// (data, all `mt` and `RMth` of the cars): blend enable 2 is `D3DRS_ALPHABLENDENABLE` with
+/// SRCALPHA/INVSRCALPHA (recorded, `render_state::draw_state`) and the parts also pass the
+/// alpha test of THRASH 0x24 = 10 (0x43c830, read), so the texture alpha is coverage and a
+/// bilinear glyph edge fades into the body behind. Restricting this to z bias < 0 is inferred:
+/// the paint-region alpha of body panels (bias 0) is decoded by `car_tint`, which is not ported.
+fn exterior_overlay_blends(depth_bias: i32) -> bool {
+    cfg!(feature = "experimental-original-port") && depth_bias < 0
+}
+
+fn alpha_mode(render: &str, tpg_bpp: u32, rgba: &[u8], depth_bias: i32) -> (AlphaMode, f32) {
+    // The wheel pages (tyre and rim, the 4444 wheel shadow quads) are drawn exactly like the
+    // original: every `CarWheel` draw of the 356A and the 993 (scripts/research/
+    // replay-car-wheel-draw.py, nfs5.exe 0x444e00 -> 0x43c830 -> 0x53f1b0 -> dx7z.dll, recorded
+    // in Unicorn) has ZENABLE, ZWRITEENABLE, ZFUNC LESSEQUAL, ALPHATESTENABLE with ALPHAFUNC
+    // GREATER / ALPHAREF 10 (THRASH 0x24 = 10 of 0x43c830), ALPHABLENDENABLE SRCALPHA /
+    // INVSRCALPHA (`sR` blend 2 / mode 0) and the view's cull: `BlendTest` (test
+    // `original_car_wheel_state.rs`). Plain `Blend` wrote no depth, so the rim part drawn after
+    // the tyre part showed through the tyre's outer surface.
+    if render == "CarWheel" {
+        return (AlphaMode::BlendTest, CAR_ALPHA_REF);
+    }
     // Exterior intermediate alpha encodes paint, while zero cuts out details.
     if matches!(render, "CarExt" | "CarExtEnv") {
-        return (AlphaMode::Mask, 0.0);
+        return if exterior_overlay_blends(depth_bias) {
+            (AlphaMode::BlendTest, CAR_ALPHA_REF)
+        } else {
+            (AlphaMode::Mask, 0.0)
+        };
     }
     // Interior glass (`intglass.fsh`, a 32-bit page) is translucent: seen from the in-car
     // view it must not hide the road. Other interior pages stay opaque, except with
@@ -898,6 +928,8 @@ pub fn load(files: &AssetFiles, car: &str, style_index: u32) -> Result<Scene, St
         sky_weather: None,
         sun_position: None,
         flare: flare_data(files)?,
+        env_textures: Vec::new(),
+        env_sections: Vec::new(),
         topology: None,
         road_surface: None,
         course: None,
@@ -1030,7 +1062,8 @@ pub fn load(files: &AssetFiles, car: &str, style_index: u32) -> Result<Scene, St
         let render = c_string(bytes(&e.data, 16, 16)?);
         let paintable = matches!(render.as_str(), "CarExt" | "CarExtEnv");
         let tpg_bpp = num(&ini, &format!("tpage{}.details", page + 1), "bpp", 0)?;
-        let (alpha_mode, alpha_cutoff) = alpha_mode(&render, tpg_bpp, &scene.textures[page].rgba);
+        let depth_bias = u32le(&e.data, 0x114)? as i32;
+        let (alpha_mode, alpha_cutoff) = alpha_mode(&render, tpg_bpp, &scene.textures[page].rgba, depth_bias);
         let double_sided = u32le(&e.data, 12)? & 0x20 == 0;
         matmap.insert(e.index, scene.materials.len());
         scene.materials.push(Material {
@@ -1041,14 +1074,22 @@ pub fn load(files: &AssetFiles, car: &str, style_index: u32) -> Result<Scene, St
             alpha_mode,
             alpha_cutoff,
             double_sided,
-            depth_bias: u32le(&e.data, 0x114)? as i32,
+            depth_bias,
             prelit: false,
             uv_scroll: None,
-            env_slot: if matches!(render.as_str(), "CarExtEnv" | "CarWindow") {
+            // The methods whose `RMth` has the sky-map pass (0x44bf70, recorded:
+            // tests/original_car_env_map.rs) carry the slot float.
+            env_slot: if matches!(render.as_str(), "CarExtEnv" | "CarExtEnvNS" | "CarWindow") {
                 material_env_slot(&e.data)
             } else {
                 None
             },
+            light: Some(crate::car_light::CarMaterialLight {
+                params: crate::car_light::material_light_params(&e.data)
+                    .unwrap_or(crate::car_light::LightParams { ka: 1.0, kd: 1.0, slot: 0 }),
+                plane_test: crate::car_light::material_plane_test(u32le(&e.data, 12)?),
+                indexed: crate::car_light::material_indexed(u32le(&e.data, 12)?),
+            }),
             clamp_uv: false,
         });
     }
@@ -1124,6 +1165,7 @@ pub fn load(files: &AssetFiles, car: &str, style_index: u32) -> Result<Scene, St
             );
             let (mut m, vt_indices) =
                 result.map_err(|e| format!("{name}, CRP offset 0x{:x}: {e}", pr.offset))?;
+            m.part = Some(crate::MeshPart { article: ai, origin: to_scene_coordinates(translation) });
             if !m.indices.is_empty() {
                 if let Some(d) = &mut damage {
                     d.meshes.push((scene.meshes.len(), vt_indices));
@@ -1466,6 +1508,7 @@ fn mesh_with_vt_indices(
             vertices,
             indices,
             material,
+            part: None,
         },
         vt_indices,
     ))
@@ -1830,18 +1873,35 @@ mod tests {
     #[test]
     fn alpha_mode_uses_render_method_and_tpg_coverage() {
         assert_eq!(
-            alpha_mode("CarExt", 1555, &[0, 0, 0, 0]),
+            alpha_mode("CarExt", 1555, &[0, 0, 0, 0], 0),
             (AlphaMode::Mask, 0.0)
         );
-        assert_eq!(
-            alpha_mode("CarWheel", 1555, &[0, 0, 0, 0, 0, 0, 0, 255]),
-            (AlphaMode::Mask, 0.0)
-        );
-        assert_eq!(
-            alpha_mode("CarWheel", 4444, &[0, 0, 0, 0, 0, 0, 0, 199]),
-            (AlphaMode::Blend, 0.0)
-        );
-        let interior = alpha_mode("CarInt", 1555, &[0, 0, 0, 0, 0, 0, 0, 38]);
+        // Every wheel page (tyre / rim, 1555, the 4444 shadow quads, opaque) is drawn blended,
+        // alpha-tested at 10 and with depth write, in both feature modes (recorded).
+        for (bpp, rgba) in [
+            (1555, [0, 0, 0, 0, 0, 0, 0, 255]),
+            (4444, [0, 0, 0, 0, 0, 0, 0, 199]),
+            (0, [0, 0, 0, 0, 0, 0, 0, 120]),
+            (0, [0, 0, 0, 255, 0, 0, 0, 255]),
+        ] {
+            assert_eq!(alpha_mode("CarWheel", bpp, &rgba, 0), (AlphaMode::BlendTest, CAR_ALPHA_REF));
+        }
+        assert_eq!(alpha_mode("CarWindow", 4444, &[0, 0, 0, 0, 0, 0, 0, 199], 0).0, AlphaMode::Blend);
+        // Exterior overlays (z bias < 0, e.g. the rear PORSCHE strip decal mt8) blend only with
+        // the feature; body panels (bias 0) and non-overlay parts stay alpha-tested.
+        for render in ["CarExt", "CarExtEnv"] {
+            let overlay = alpha_mode(render, 0, &[0, 0, 0, 0, 0, 0, 0, 255], -3);
+            assert_eq!(
+                overlay,
+                if cfg!(feature = "experimental-original-port") {
+                    (AlphaMode::BlendTest, CAR_ALPHA_REF)
+                } else {
+                    (AlphaMode::Mask, 0.0)
+                }
+            );
+            assert_eq!(alpha_mode(render, 0, &[0, 0, 0, 0, 0, 0, 0, 255], 0), (AlphaMode::Mask, 0.0));
+        }
+        let interior = alpha_mode("CarInt", 1555, &[0, 0, 0, 0, 0, 0, 0, 38], 0);
         if cfg!(feature = "experimental-original-port") {
             assert_eq!(interior, (AlphaMode::Mask, CAR_ALPHA_REF));
         } else {
@@ -2343,6 +2403,45 @@ mod tests {
             }
         }
         assert_eq!(seen, [true; 3]);
+    }
+
+    /// Every shipped car: the materials whose render method has the sky-map pass (`RMth`
+    /// group of pass 6 with a type 0x8101 entry: `CarExtEnv`, `CarExtEnvNS`, `CarWindow`) carry
+    /// the slot float, and no other material does.
+    #[test]
+    fn local_cars_env_slots_follow_the_sky_map_methods() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../..")
+            .join("local/game/GameData/CarModel");
+        let Ok(dir) = std::fs::read_dir(&root) else {
+            return;
+        };
+        let mut files = AssetFiles::new();
+        let mut cars = Vec::new();
+        for e in dir.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if let Some(car) = name.strip_suffix(".crp") {
+                cars.push(car.to_string());
+            }
+            files.insert(name, std::fs::read(e.path()).unwrap());
+        }
+        cars.sort();
+        let mut counts = std::collections::BTreeMap::<String, (usize, usize)>::new();
+        for car in &cars {
+            let Ok(scene) = load(&files, car, 0) else {
+                continue;
+            };
+            for m in &scene.materials {
+                let method = m.name.split_once(':').map_or("", |(_, r)| r).to_string();
+                let c = counts.entry(method.clone()).or_default();
+                c.0 += 1;
+                c.1 += m.env_slot.is_some() as usize;
+                let sky = matches!(method.as_str(), "CarExtEnv" | "CarExtEnvNS" | "CarWindow");
+                assert_eq!(m.env_slot.is_some(), sky, "{car} {}", m.name);
+            }
+        }
+        eprintln!("materials by method (count, with slot): {counts:?}");
+        assert!(counts.len() >= 3, "{counts:?}");
     }
 
     #[test]

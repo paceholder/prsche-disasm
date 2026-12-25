@@ -43,10 +43,11 @@ run replay-career-parts.py --data "$GAME_DIR" --out "$OUT/career-parts-car.tsv"
 run replay-career-market.py --data "$GAME_DIR" --out "$OUT/career-market-car.tsv"   # ~12 min
 run replay-career-save.py --data "$GAME_DIR" --out "$OUT/career-save-car.tsv"
 run replay-car-deform.py --data "$GAME_DIR" --cars 356a,gt1,996 --out "$OUT/car-deform-cars.tsv"
+run replay-lighthouse-anim.py --tracks --out "$OUT/scenery-anim-tracks.tsv"
 
 # Road support: dump the type-1 support polygons with the Rust loader, then record the original.
 # Needs a Rust toolchain (cargo) on PATH.
-SUPPORT_TRACKS="autobahn alps monaco1 canyon castle forest"
+SUPPORT_TRACKS="autobahn alps monaco1 canyon castle forest coastal farmland"
 mkdir -p "$ROOT/local/derived/support"
 echo "== support_dump"
 (cd "$ROOT/iterations/012-campaign-fidelity" && cargo run --release -q -p nfs-assets --example support_dump -- \
@@ -55,6 +56,13 @@ run replay-road-support.py --polygons "$ROOT/local/derived/support" --out-dir "$
 run replay-car-launch.py --polygons "$ROOT/local/derived/support" --out-dir "$OUT"
 run replay-bank-launch.py --polygons "$ROOT/local/derived/support" --out-dir "$OUT"   # ~15 min
 run replay-reset-watch.py --polygons "$ROOT/local/derived/support" --out-dir "$OUT"   # ~50 min
+run replay-car-env-map.py --tracks --polygons "$ROOT/local/derived/support" --out "$OUT/car-env-map-tracks.tsv"   # ~7 min
+# Car lighting (change original-lighting): the support dumps carry the polygon colours.
+run replay-car-light.py --tracks --polygons "$ROOT/local/derived/support" --out "$OUT/car-light-tracks.tsv"   # ~5 min
+# Reads car-light-tracks.tsv and car-env-map-tracks.tsv (the light states it draws with).
+run replay-car-draw.py --fixtures "$OUT" --out "$OUT/car-draw-cars.tsv"
+# The D3D7 state of every car part draw and the draw order (change original-car-materials, wheel page).
+run replay-car-wheel-draw.py --fixtures "$OUT" --out "$OUT/car-wheel-draw.tsv"
 
 echo "wrote $(ls "$OUT" | wc -l | tr -d ' ') files to $OUT"
 if [ "${1:-}" = "--check" ]; then
