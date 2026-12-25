@@ -1410,6 +1410,11 @@ impl EngineAudio {
         Ok(EngineAudio { core })
     }
 
+    /// `[cents, level, env_start, env_ticks, env_target]` of the voice set-up of a playing voice
+    /// (0x590420 with the patch jitter and envelope), empty without experimental-original-port.
+    pub fn voice_setup(&self, voice: u32) -> Vec<i32> {
+        self.core.voice_setup(voice)
+    }
     pub fn slot_count(&self) -> usize {
         self.core.slots().len()
     }
@@ -1423,9 +1428,13 @@ impl EngineAudio {
     pub fn slot_channels(&self, index: usize) -> u32 {
         self.core.slots()[index].channels.len() as u32
     }
-    /// `(60 - root) * 100 + fine` cents; playbackRate = pitch/4096 * 2^(detune/1200).
+    /// `(60 - root) * 100 + fine` cents; playbackRate = voice_rate(pitch, detune) / 4096.
     pub fn slot_detune_cents(&self, index: usize) -> i32 {
         self.core.slots()[index].detune_cents
+    }
+    /// Patch level 0..127 of the played record for [`voice_gain_byte`] (tag 0x0E, recorded).
+    pub fn slot_level(&self, index: usize) -> u32 {
+        self.core.slots()[index].level as u32
     }
     /// Loop start in sample frames, or -1 when the slot doesn't loop.
     /// `f64`, not `i64`: wasm-bindgen turns `i64` into a JS BigInt, which can't
@@ -1493,6 +1502,10 @@ impl FeSfx {
     pub fn slot_detune_cents(&self, index: usize) -> i32 {
         self.slots[index].detune_cents
     }
+    /// Patch level 0..127 of the played record for [`voice_gain_byte`] (tag 0x0E, recorded).
+    pub fn slot_level(&self, index: usize) -> u32 {
+        self.slots[index].level as u32
+    }
     pub fn slot_pcm(&self, index: usize, channel: usize) -> Vec<f32> {
         self.slots[index].channels[channel].clone()
     }
@@ -1515,6 +1528,11 @@ impl TyreAudio {
             .map_err(|e| JsValue::from_str(&e))?;
         Ok(TyreAudio { core })
     }
+    /// `[cents, level, env_start, env_ticks, env_target]` of the voice set-up of a playing voice
+    /// (0x590420 with the patch jitter and envelope), empty without experimental-original-port.
+    pub fn voice_setup(&self, voice: u32) -> Vec<i32> {
+        self.core.voice_setup(voice)
+    }
     pub fn slot_count(&self) -> usize {
         self.core.slots().len()
     }
@@ -1530,6 +1548,10 @@ impl TyreAudio {
     pub fn slot_detune_cents(&self, index: usize) -> i32 {
         self.core.slots()[index].detune_cents
     }
+    /// Patch level 0..127 of the played record for [`voice_gain_byte`] (tag 0x0E, recorded).
+    pub fn slot_level(&self, index: usize) -> u32 {
+        self.core.slots()[index].level as u32
+    }
     pub fn slot_loop_start(&self, index: usize) -> f64 {
         self.core.slots()[index].loop_range.map_or(-1.0, |r| r.0 as f64)
     }
@@ -1540,8 +1562,9 @@ impl TyreAudio {
         self.core.slots()[index].channels[channel].clone()
     }
     /// `inputs`: `Viewer::get_tyre_sound_inputs`; `view`: 0 Chase, 1 Bumper, 2 Free. Returns
-    /// 7 ints per command: `[kind, voice, slot, volume, pitch, fade_ticks, looped]`, kind 0
-    /// Start, 1 SetVolume, 3 SetPitch, 4 Stop.
+    /// 7 ints per command: `[kind, voice, slot, volume, rate, fade_ticks, looped]`, kind 0
+    /// Start, 1 SetVolume, 3 SetPitch, 4 Stop; rate = voice output rate (4.12, slot detune
+    /// included: playbackRate = rate / 4096).
     pub fn update(&mut self, dt: f32, inputs: Vec<f32>, view: u8) -> Vec<i32> {
         self.core.update(dt, &inputs, view)
     }
@@ -1549,7 +1572,7 @@ impl TyreAudio {
     pub fn silence(&mut self) -> Vec<i32> {
         self.core.silence()
     }
-    /// Playing voices `[channel, slot, volume, control, pitch]*`, then `[ticks, starts]`.
+    /// Playing voices `[channel, slot, volume, control, rate]*`, then `[ticks, starts]`.
     pub fn state(&self) -> Vec<i32> {
         self.core.state()
     }
@@ -1636,7 +1659,11 @@ impl MusicDirector {
     pub fn set_status(&mut self, playing: bool, volume: i32) {
         self.core
             .player
-            .set_status(nfs_assets::audio::StreamStatus { playing, volume });
+            .set_status(nfs_assets::audio::StreamStatus {
+                playing,
+                volume,
+                ..Default::default()
+            });
     }
     /// `Music_Tick` 0x4ad9c0 with the stream state.
     pub fn tick(&mut self, playing: bool, volume: i32) {
@@ -2150,4 +2177,25 @@ pub fn shell_complete_factory_mission(
         car_name,
         profile.to_json_string()
     ))
+}
+
+/// `Voice_UpdatePitch 0x589f40` output rate (4.12, 0x1000 = the sample rate) of a voice played
+/// at `pitch` (4.12, `Audio_SetPitch`) with `cents` of detune: the integer law of 0x589e80 /
+/// table 0x5e1d3c (recorded bit-exact). playbackRate = rate / 4096.
+#[wasm_bindgen]
+pub fn voice_rate(pitch: u32, cents: i32) -> u32 {
+    nfs_formats::voice_rate(pitch as u16, cents) as u32
+}
+
+/// `Audio_VoiceRecomputeGain 0x589df0` for a voice without envelope or lookup table:
+/// gain byte 0..127 of a voice set to `volume` on a patch of `level` (recorded bit-exact).
+#[wasm_bindgen]
+pub fn voice_gain_byte(volume: u32, level: u32) -> u32 {
+    nfs_assets::audio::voice_gain_byte(
+        127,
+        volume.min(127) as i32,
+        level.min(127) as i8,
+        nfs_assets::audio::MASTER_VOLUME,
+        nfs_assets::audio::GainTables::default(),
+    ) as u32
 }

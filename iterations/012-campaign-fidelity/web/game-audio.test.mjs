@@ -4,7 +4,7 @@ import test from "node:test";
 import {
   FE_SOUND,
   announcerStep, countdownDigit, launchSoundId, launchWaitMs, holdFor, countdownStep, parseFeAudio, parseVivToc, RaceEvents, ScreenMusic,
-  screenMusicPattern, START_SECS, VolumeRamp,
+  screenMusicPattern, START_SECS, VolumeRamp, MUSIC_TICK_ORIGINAL_MS, nextMusicDue,
 } from "./game-audio.js";
 
 test("viv table of contents", () => {
@@ -202,4 +202,27 @@ test("holdFor resolves after the wait and at once for 0", async () => {
 
 test("career front-end sound ids follow docs/re/career-sounds.md", () => {
   assert.deepEqual({ ...FE_SOUND }, { SCREEN: 0, BACK: 1, BACK_EMPTY: 4, CLICK: 5, SOLD: 10, BOUGHT: 11 });
+});
+
+test("music tick period is 25 / 128 s without catch-up", () => {
+  assert.equal(MUSIC_TICK_ORIGINAL_MS, 195.3125);
+  assert.equal(nextMusicDue(1000), 1195.3125);
+  assert.equal(nextMusicDue(5000.5, 100), 5100.5);
+});
+
+test("envelopeRamp maps the voice set-up envelope to a gain ramp", async () => {
+  const { envelopeRamp, AUDIO_TICK_S } = await import("./game-audio.js");
+  assert.equal(envelopeRamp([], AUDIO_TICK_S), null);
+  assert.equal(envelopeRamp([0, 127, 127, 0x7fffffff, 127]), null);
+  assert.deepEqual(envelopeRamp([0, 62, 0, 22, 127]), { start: 0, target: 1, seconds: 22 * AUDIO_TICK_S });
+  assert.deepEqual(envelopeRamp([0, 62, 64, 0x7fffffff, 64]), { start: 64 / 127, target: 64 / 127, seconds: 0 });
+});
+
+test("streamFadeMs follows the ms / 10 tick count of 0x566ae0", async () => {
+  const { streamFadeMs } = await import("./game-audio.js");
+  assert.equal(streamFadeMs(5), 10);
+  assert.equal(streamFadeMs(0), 10);
+  assert.equal(streamFadeMs(15), 10);
+  assert.equal(streamFadeMs(500), 500);
+  assert.equal(streamFadeMs(-20), 10);
 });

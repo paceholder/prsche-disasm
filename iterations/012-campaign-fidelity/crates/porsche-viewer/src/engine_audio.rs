@@ -10,12 +10,16 @@
 //! one-shots with it (approximation).
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use std::cell::RefCell;
+
 use nfs_assets::audio::{
-    EngineMixer, EngineSoundInputs, EngineTelemetry, EngineView, MixerGlobals, OneShotClock,
-    VoiceCommand, VoiceHost, VoiceId, engine_tables_from_viv,
+    compact_records, play_patch, AudioPrng, EngineMixer, EngineSoundInputs, EngineTelemetry,
+    EngineView, MixerGlobals, OneShotClock, PlayParams, VoiceCommand, VoiceHost, VoiceId,
+    engine_tables_from_viv,
 };
 use nfs_formats::{
-    decode_patch, find_car, parse_bnk, parse_car_catalogue, parse_spl, parse_viv, viv_file,
+    decode_patch, find_car, parse_bnk, parse_car_catalogue, parse_spl, parse_viv,
+    patch_header_offset, patch_records, viv_file, PatchRecord,
 };
 
 /// Mixer steps per second (same value as `nfs_assets::audio::UPDATE_HZ`).
@@ -40,6 +44,51 @@ pub struct SlotPcm {
     /// Patch tag 0x0a: semitones the pitch controller moves the voice at its extremes
     /// (`Voice_UpdatePitch` 0x589f40, voice+0x66).
     pub bend_range: i32,
+    /// Patch level (tag 0x0E, default 127) of the played record: voice +0x3c at velocity 127,
+    /// which scales the voice gain in `0x589df0`. The tag → record → voice step is recorded
+    /// (`replay-voice-setup.py`, `0x5907b0` / `0x590420` on the shipped banks).
+    pub level: u8,
+    /// Patch records (`0x599100`) with their tables copied into `setup_data`
+    /// ([`compact_records`]), for the voice set-up of [`start_setup`].
+    pub records: Vec<PatchRecord>,
+    pub setup_data: Vec<u8>,
+}
+
+thread_local! {
+    /// The audio library's PRNG (0x598ff0), shared by every bank as in the original. It starts
+    /// at the original's initial words; the original's position at race start (all voices since
+    /// the program began) is not reproduced.
+    static LIBRARY_PRNG: RefCell<AudioPrng> = RefCell::new(AudioPrng::default());
+}
+
+/// Per-voice result of the original voice set-up, for the browser: `[cents, level, env_start,
+/// env_ticks, env_target]` (cents with the group and detune jitter, level with the level
+/// jitter, envelope first segment; `env_ticks` 0x7fffffff = held).
+pub type VoiceSetupOut = [i32; 5];
+
+/// The voice set-up of `0x5907b0` / `0x590420` for a start of `slot` (recorded bit-exact):
+/// draws the jitter from the library PRNG. The played layer is the slot's last record (the
+/// record whose sample `decode_slot` decodes); the other records still draw their jitter.
+/// `None` when no record is selected.
+pub fn start_setup(slot: &SlotPcm, pitch: u16, volume: u8) -> Option<VoiceSetupOut> {
+    if slot.records.is_empty() {
+        return None;
+    }
+    let params = PlayParams {
+        pitch,
+        volume: volume.min(127) as i8,
+        ..PlayParams::default()
+    };
+    let voices = LIBRARY_PRNG.with(|p| {
+        play_patch(&slot.setup_data, &slot.records, &params, &mut p.borrow_mut())
+    });
+    let v = voices.last()?;
+    let target = if v.env_ticks == 0x7fff_ffff {
+        v.env >> 16
+    } else {
+        v.env.wrapping_add(v.env_step.wrapping_mul(v.env_ticks)) >> 16
+    };
+    Some([v.cents as i32, v.level as i32, v.env >> 16, v.env_ticks, target])
 }
 
 /// Decodes one slot of a parsed bank to planar f32 PCM; `None` for an empty slot.
@@ -48,6 +97,11 @@ pub fn decode_slot(bank: &[u8], parsed: &nfs_formats::Bnk, id: u8) -> Result<Opt
         return Ok(None);
     };
     let pcm = decode_patch(bank, patch).map_err(|e| format!("слот {id}: {e}"))?;
+    let records = match patch_header_offset(bank, id as usize) {
+        Ok(Some(at)) => patch_records(bank, at).unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let (setup_data, records) = compact_records(bank, &records);
     let ch = patch.channels.max(1) as usize;
     let channels = (0..ch)
         .map(|c| {
@@ -69,6 +123,9 @@ pub fn decode_slot(bank: &[u8], parsed: &nfs_formats::Bnk, id: u8) -> Result<Opt
         loop_range,
         channels,
         bend_range: patch.tags.get(&0x0a).copied().unwrap_or(0),
+        level: records.last().map_or(127, |r| r.level.clamp(0, 127) as u8),
+        records,
+        setup_data,
     }))
 }
 
@@ -182,6 +239,37 @@ pub struct EngineAudioCore {
     clock: StepClock,
     slots: Vec<SlotPcm>,
     accumulator: f32,
+    /// Voice set-up of the playing voices (only with `experimental-original-port`).
+    setups: HashMap<u32, VoiceSetupOut>,
+}
+
+/// Records (or forgets) the voice set-up of started (stopped) voices. Gated: the set-up law is
+/// recorded, but the PRNG stream position and the envelope applier are approximations.
+pub fn track_setups(
+    slots: &[SlotPcm],
+    setups: &mut HashMap<u32, VoiceSetupOut>,
+    command: &[i32],
+) {
+    if !cfg!(feature = "experimental-original-port") {
+        return;
+    }
+    let voice = command[1] as u32;
+    match command[0] {
+        CMD_START => {
+            let setup = slots
+                .iter()
+                .find(|s| s.id as i32 == command[2])
+                .and_then(|s| start_setup(s, command[4].clamp(0, 0xffff) as u16, command[3].clamp(0, 127) as u8));
+            match setup {
+                Some(v) => setups.insert(voice, v),
+                None => setups.remove(&voice),
+            };
+        }
+        CMD_STOP => {
+            setups.remove(&voice);
+        }
+        _ => {}
+    }
 }
 
 fn find_by_basename<'a>(files: &'a BTreeMap<String, Vec<u8>>, base: &str) -> Option<&'a [u8]> {
@@ -244,11 +332,18 @@ impl EngineAudioCore {
             clock,
             slots,
             accumulator: 0.0,
+            setups: HashMap::new(),
         })
     }
 
     pub fn slots(&self) -> &[SlotPcm] {
         &self.slots
+    }
+
+    /// `[cents, level, env_start, env_ticks, env_target]` of a playing voice ([`start_setup`]),
+    /// empty without `experimental-original-port`.
+    pub fn voice_setup(&self, voice: u32) -> Vec<i32> {
+        self.setups.get(&voice).map_or(Vec::new(), |v| v.to_vec())
     }
 
     /// Skips (`true`) or replays (`false`) the start sample.
@@ -296,7 +391,11 @@ impl EngineAudioCore {
         if steps == MAX_STEPS_PER_CALL {
             self.accumulator = 0.0;
         }
-        commands.iter().flat_map(flatten_command).collect()
+        let out: Vec<i32> = commands.iter().flat_map(flatten_command).collect();
+        for c in out.chunks(COMMAND_STRIDE) {
+            track_setups(&self.slots, &mut self.setups, c);
+        }
+        out
     }
 }
 

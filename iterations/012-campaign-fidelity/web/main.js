@@ -1,7 +1,7 @@
-import init, { create_viewer, EngineAudio, TyreAudio, FeSfx, MusicTrack, MusicDirector, RaceAnnouncer, engine_bank_for_sim, shell_profile_new, shell_profile_buy_356, shell_apply_event_result, shell_get_first_evolution_event, shell_get_first_factory_event, shell_get_dealership_catalog, parse_car_catalogue_json, shell_get_used_cars, shell_get_parts_catalog, shell_get_tournament_cups, shell_buy_car, shell_sell_car, shell_buy_part, shell_repair_car, shell_get_factory_missions, shell_complete_factory_mission, fe_parse_layout, fe_decode_fsh, fe_parse_font, fe_parse_strings, fe_track_catalog_json, fe_event_infos_json, fe_quick_race_cars_json, fe_pick_opponents_json } from "./package/viewer_impl.js";
+import init, { voice_gain_byte, voice_rate, create_viewer, EngineAudio, TyreAudio, FeSfx, MusicTrack, MusicDirector, RaceAnnouncer, engine_bank_for_sim, shell_profile_new, shell_profile_buy_356, shell_apply_event_result, shell_get_first_evolution_event, shell_get_first_factory_event, shell_get_dealership_catalog, parse_car_catalogue_json, shell_get_used_cars, shell_get_parts_catalog, shell_get_tournament_cups, shell_buy_car, shell_sell_car, shell_buy_part, shell_repair_car, shell_get_factory_missions, shell_complete_factory_mission, fe_parse_layout, fe_decode_fsh, fe_parse_font, fe_parse_strings, fe_track_catalog_json, fe_event_infos_json, fe_quick_race_cars_json, fe_pick_opponents_json } from "./package/viewer_impl.js";
 import { ServerSource, FilesSource } from "./game-source.js";
 import { showLanding } from "./landing.js";
-import { AudioRecovery, launchSoundId, launchWaitMs, holdFor } from "./game-audio.js";
+import { AudioRecovery, launchSoundId, launchWaitMs, holdFor, envelopeRamp, streamFadeMs } from "./game-audio.js";
 import { TouchControls, mergeAxis } from "./touch-controls.js";
 import { missingRequired } from "./landing-core.js";
 import { runCompatCheck } from "./compat-ui.js";
@@ -169,7 +169,7 @@ if (raceRestartBtn) {
 // --- WebAudio Synthesizer (009 Sound) ---
 // Original engine sound: the wasm `EngineAudio` runs the recovered mixer at 100 Hz and returns
 // voice commands; this class plays them with Web Audio (docs/re/audio.md, docs/formats/bnk.md).
-// Approximations (docs/approximations.md): gain = volume / 127, pan = pan / 0x8000.
+// Approximations (docs/approximations.md): browser gain = gain byte / 127 (the byte is the original voice gain, A9), pan = pan / 0x8000.
 const ENGINE_CMD_STRIDE = 7;
 const ENGINE_SMOOTH_S = 0.005;
 
@@ -231,6 +231,9 @@ class EngineVoices {
       this.slots.set(audio.slot_id(i), {
         rate: audio.slot_sample_rate(i),
         detune: audio.slot_detune_cents(i),
+        // Patch level (tag 0x0E) of the played record: the voice gain byte is vol * level / 127
+        // (0x589df0; the tag -> voice level step of 0x590420 is recorded).
+        level: audio.slot_level?.(i) ?? 127,
         loopStart: ls >= 0 && le > ls ? ls : -1,
         loopEnd: le,
         channels,
@@ -281,7 +284,7 @@ class EngineVoices {
 
   disposeVoice(v) {
     try { v.src.onended = null; v.src.stop(); } catch {}
-    try { v.src.disconnect(); v.gain.disconnect(); v.panner.disconnect(); } catch {}
+    try { v.src.disconnect(); v.env?.disconnect(); v.gain.disconnect(); v.panner.disconnect(); } catch {}
   }
 
   update(dt, rpm, redline, throttle, view, gear) {
@@ -316,6 +319,12 @@ class EngineVoices {
     }
   }
 
+  // Voice output rate of Voice_UpdatePitch 0x589f40: (u16)(pitch * rate(detune) >> 12), with the
+  // integer cents law of 0x589e80 (recorded bit-exact), relative to the sample rate.
+  playbackRate(detune, pitch) {
+    return voice_rate(pitch, detune) / 4096;
+  }
+
   execute(ctx, kind, voice, slot, volume, pitch, pan, looped) {
     const now = ctx.currentTime;
     const v = this.voices.get(voice);
@@ -343,18 +352,34 @@ class EngineVoices {
             src.loopEnd = s.loopEnd / s.rate;
           }
         }
-        src.playbackRate.value = (2 ** (s.detune / 1200)) * (pitch / 4096);
+        // Voice set-up of 0x590420 (patch jitter, envelope): only with experimental-original-port,
+        // otherwise empty and the slot's detune and level apply.
+        const setup = this.audio?.voice_setup?.(voice);
+        const hasSetup = setup?.length >= 5;
+        const detune = hasSetup ? setup[0] : s.detune;
+        const level = hasSetup ? setup[1] : s.level;
+        src.playbackRate.value = this.playbackRate(detune, pitch);
         const gain = ctx.createGain();
-        gain.gain.value = volume / 127;
+        gain.gain.value = voice_gain_byte(volume, level) / 127;
         const panner = ctx.createStereoPanner();
         panner.pan.value = Math.max(-1, Math.min(1, pan / 0x8000));
-        src.connect(gain);
+        const ramp = hasSetup ? envelopeRamp(setup) : null;
+        let env = null;
+        if (ramp) {
+          env = ctx.createGain();
+          env.gain.setValueAtTime(ramp.start, now);
+          if (ramp.seconds > 0) env.gain.linearRampToValueAtTime(ramp.target, now + ramp.seconds);
+          src.connect(env);
+          env.connect(gain);
+        } else {
+          src.connect(gain);
+        }
         gain.connect(panner);
         panner.connect(this.bus);
-        const entry = { src, gain, panner, detune: s.detune };
+        const entry = { src, env, gain, panner, detune, level };
         src.onended = () => {
           if (this.voices.get(voice) === entry) this.voices.delete(voice);
-          try { src.disconnect(); gain.disconnect(); panner.disconnect(); } catch {}
+          try { src.disconnect(); env?.disconnect(); gain.disconnect(); panner.disconnect(); } catch {}
         };
         const old = this.voices.get(voice);
         if (old) this.disposeVoice(old);
@@ -363,13 +388,13 @@ class EngineVoices {
         return;
       }
       case 1: // SetVolume
-        if (v) v.gain.gain.setTargetAtTime(volume / 127, now, ENGINE_SMOOTH_S);
+        if (v) v.gain.gain.setTargetAtTime(voice_gain_byte(volume, v.level) / 127, now, ENGINE_SMOOTH_S);
         return;
       case 2: // SetPan
         if (v) v.panner.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan / 0x8000)), now, ENGINE_SMOOTH_S);
         return;
       case 3: // SetPitch
-        if (v) v.src.playbackRate.setTargetAtTime((2 ** (v.detune / 1200)) * (pitch / 4096), now, ENGINE_SMOOTH_S);
+        if (v) v.src.playbackRate.setTargetAtTime(this.playbackRate(v.detune, pitch), now, ENGINE_SMOOTH_S);
         return;
       case 4: // Stop
         if (v) {
@@ -435,6 +460,11 @@ class TyreVoices extends EngineVoices {
     }
   }
 
+  // The tyre core sends the voice output rate (0x589f40 +0x6e) with the slot detune included.
+  playbackRate(_detune, rate) {
+    return rate / 4096;
+  }
+
   // Stop fades out over `fade` ticks; the other commands are the engine's (pan unused).
   execute(ctx, kind, voice, slot, volume, pitch, fade, looped) {
     if (kind !== 4) return super.execute(ctx, kind, voice, slot, volume, pitch, 0, looped);
@@ -447,7 +477,7 @@ class TyreVoices extends EngineVoices {
       v.gain.gain.cancelScheduledValues(now);
       v.gain.gain.setValueAtTime(v.gain.gain.value, now);
       v.gain.gain.linearRampToValueAtTime(0, end);
-      v.src.onended = () => { try { v.src.disconnect(); v.gain.disconnect(); v.panner.disconnect(); } catch {} };
+      v.src.onended = () => { try { v.src.disconnect(); v.env?.disconnect(); v.gain.disconnect(); v.panner.disconnect(); } catch {} };
       v.src.stop(end + 0.02);
     } catch { this.disposeVoice(v); }
   }
@@ -612,6 +642,9 @@ class MusicStream {
     }
   }
   fade(ms, v) {
+    // With experimental-original-port the fade lasts the original's tick count (0x566ae0,
+    // recorded: max(ms / 10, 1) ticks); the linear shape and the tick rate are approximations.
+    if (viewer?.experimental_original_port_enabled?.()) ms = streamFadeMs(ms);
     const t = this.now();
     const from = this.volume();
     this.ramp.fade(ms, v, t);
@@ -748,7 +781,19 @@ class GameAudio {
       this.director = new MusicDirector(this.musicToc.map(e => e.name), this.level, (Date.now() >>> 0) || 1);
       this.director.set_random_playlist(this.fe.randomPlaylist);
       this.ready = true;
-      this.tickTimer ??= setInterval(() => this.tick(), this.helpers.MUSIC_TICK_MS);
+      if (viewer?.experimental_original_port_enabled?.()) {
+        // Music_Tick runs every 25/128 s (A51 retired) while the window is active (0x565560);
+        // the next due time is now + period, without catch-up (0x5366e0). The stream feed
+        // keeps its own faster timer.
+        const run = () => {
+          if (!document.hidden) this.tick();
+          this.tickTimer = setTimeout(run, this.helpers.nextMusicDue(performance.now()) - performance.now());
+        };
+        this.tickTimer ??= setTimeout(run, this.helpers.MUSIC_TICK_ORIGINAL_MS);
+        this.pumpTimer ??= setInterval(() => this.stream.pump(), this.helpers.MUSIC_TICK_MS);
+      } else {
+        this.tickTimer ??= setInterval(() => this.tick(), this.helpers.MUSIC_TICK_MS);
+      }
     } catch (error) {
       console.warn("Music unavailable:", error);
     }
@@ -4083,7 +4128,7 @@ async function playFeSound(id) {
     s.ch.forEach((pcm, c) => buf.copyToChannel(pcm, c));
     const src = ctx.createBufferSource();
     src.buffer = buf;
-    src.playbackRate.value = 2 ** (s.detune / 1200);
+    src.playbackRate.value = voice_rate(0x1000, s.detune) / 4096; // default play pitch (0x561960)
     src.connect(ctx.destination);
     src.start();
     // A suspended (blocked) context never plays: do not wait for it.

@@ -42,6 +42,41 @@ const FULL_GAIN: i32 = 0x200;
 /// Pan used by slots below 0x40 while spread is on (`0x4ac290`).
 const PAN_SPREAD_LOW: i16 = -0x8000;
 
+/// `g_AudioMasterVolume 0x6b499d`: set to 0x7f by the library init (`0x565720`).
+pub const MASTER_VOLUME: i8 = 0x7f;
+
+/// Optional tables of a voice record applied after the gain product (`0x589df0`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GainTables<'a> {
+    /// Voice +0x5c: signed bytes indexed by the voice's byte +0x4a (`idx`).
+    pub envelope: Option<(&'a [i8], u8)>,
+    /// Voice +0x54: lookup indexed by the signed gain, stored here from index −128.
+    pub lookup: Option<&'a [u8; 256]>,
+}
+
+/// `Audio_VoiceRecomputeGain 0x589df0`: the voice gain byte (voice +0x3d) in 0..127.
+///
+/// `gain = (env · vol · level · master) / 127³` (C division, truncating) with `env` the
+/// envelope level (+0x34 >> 16, default 127), `vol` the `Audio_SetVolume` value (+0x2c >> 16),
+/// `level` the voice level (+0x3c: patch level tag 0x0E × velocity / 127) and `master`
+/// [`MASTER_VOLUME`]. Then, when set, `tbl[idx] · gain / 127` and `lookup[gain]`. The byte is
+/// signed (`char`) between the steps. Recorded bit-exact against the original x86 by
+/// `scripts/research/replay-voice-gain.py` (`tests/fixtures/voice-gain.tsv`).
+pub fn voice_gain_byte(env: i32, vol: i32, level: i8, master: i8, tables: GainTables) -> u8 {
+    let product = env
+        .wrapping_mul(vol)
+        .wrapping_mul(level as i32)
+        .wrapping_mul(master as i32);
+    let mut gain = (product / 0x1f417f) as i8;
+    if let Some((table, idx)) = tables.envelope {
+        gain = ((table[idx as usize] as i32).wrapping_mul(gain as i32) / 0x7f) as i8;
+    }
+    if let Some(lookup) = tables.lookup {
+        return lookup[(gain as i32 + 128) as usize];
+    }
+    gain as u8
+}
+
 /// Voice handle issued by the mixer. The original uses audio-library handles and `-1` for none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct VoiceId(pub u32);

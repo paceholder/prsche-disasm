@@ -2,14 +2,14 @@
 //! of `SND_coll.bnk` that `TyreSounds` plays and steps it at the 32 Hz effects tick. The wasm
 //! export (`browser::TyreAudio`) is a thin wrapper over [`TyreAudioCore`]
 //! (`docs/re/audio.md`, "Tyre and surface sounds").
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use nfs_assets::audio::{
     control_cents, tyre_slots, EngineView, TyreCommand, TyreInputs, TyreSounds, TYRE_TICK_HZ,
 };
-use nfs_formats::parse_bnk;
+use nfs_formats::{parse_bnk, voice_rate};
 
-use crate::engine_audio::{decode_slot, SlotPcm, COMMAND_STRIDE};
+use crate::engine_audio::{decode_slot, start_setup, SlotPcm, VoiceSetupOut, COMMAND_STRIDE};
 
 pub use crate::engine_audio::{CMD_SET_PITCH, CMD_SET_VOLUME, CMD_START, CMD_STOP};
 
@@ -44,6 +44,9 @@ pub fn inputs_from_slice(v: &[f32]) -> TyreInputs {
 pub struct TyreAudioCore {
     sounds: TyreSounds,
     slots: Vec<SlotPcm>,
+    /// Voice set-up by voice (only with `experimental-original-port`): the cents with jitter
+    /// replace the slot detune in the rate.
+    setups: HashMap<u32, VoiceSetupOut>,
     accumulator: f32,
     ticks: u64,
     starts: u64,
@@ -75,6 +78,7 @@ impl TyreAudioCore {
         Ok(Self {
             sounds: TyreSounds::new(),
             slots,
+            setups: HashMap::new(),
             accumulator: 0.0,
             ticks: 0,
             starts: 0,
@@ -85,21 +89,50 @@ impl TyreAudioCore {
         &self.slots
     }
 
-    fn bend(&self, slot: u8) -> i32 {
+    /// `(detune cents, bend range)` of a slot.
+    fn tuning(&self, slot: u8) -> (i32, i32) {
         self.slots
             .iter()
             .find(|s| s.id == slot)
-            .map_or(0, |s| s.bend_range)
+            .map_or((0, 0), |s| (s.detune_cents, s.bend_range))
     }
 
-    /// 4.12 pitch of a voice: `pitch × 2^(controller cents / 1200)`.
-    fn pitch(&self, slot: u8, control: u8, pitch: u16) -> i32 {
-        let cents = control_cents(control, self.bend(slot));
-        (pitch as f64 * 2f64.powf(cents as f64 / 1200.0)).round() as i32
+    /// Output rate of a voice (4.12, 0x1000 = the sample rate), as `Voice_UpdatePitch` 0x589f40
+    /// stores it at voice +0x6e: `(u16)(pitch · rate(detune + controller cents) >> 12)` with the
+    /// integer cents law of 0x589e80 (recorded bit-exact). The slot detune is included, so the
+    /// browser plays it as `rate / 4096`.
+    /// With `experimental-original-port` the voice's set-up cents (detune plus the patch
+    /// jitter, [`start_setup`]) replace the slot detune.
+    fn pitch(&self, voice: u32, slot: u8, control: u8, pitch: u16) -> i32 {
+        let (detune, bend) = self.tuning(slot);
+        let base = self.setups.get(&voice).map_or(detune as i16 as i32, |s| s[0]);
+        voice_rate(pitch, base + control_cents(control, bend)) as i32
+    }
+
+    /// `[cents, level, env_start, env_ticks, env_target]` of a playing voice, empty without
+    /// `experimental-original-port`.
+    pub fn voice_setup(&self, voice: u32) -> Vec<i32> {
+        self.setups.get(&voice).map_or(Vec::new(), |v| v.to_vec())
+    }
+
+    fn start_voice_setup(&mut self, voice: u32, slot: u8, volume: u8, pitch: u16) {
+        if !cfg!(feature = "experimental-original-port") {
+            return;
+        }
+        let setup = self
+            .slots
+            .iter()
+            .find(|s| s.id == slot)
+            .and_then(|s| start_setup(s, pitch, volume));
+        match setup {
+            Some(v) => self.setups.insert(voice, v),
+            None => self.setups.remove(&voice),
+        };
     }
 
     /// Advances by `dt` seconds in 1/32 s ticks with the car state of the frame and returns
-    /// commands, `[kind, voice, slot, volume, pitch, fade_ticks, looped]` each. `view`: 0
+    /// commands, `[kind, voice, slot, volume, rate, fade_ticks, looped]` each (rate: 4.12 output
+    /// rate with the slot detune, see `pitch`). `view`: 0
     /// Chase, 1 Bumper, 2 Free.
     pub fn update(&mut self, dt: f32, inputs: &[f32], view: u8) -> Vec<i32> {
         self.accumulator += dt.clamp(0.0, 1.0);
@@ -137,6 +170,7 @@ impl TyreAudioCore {
                 ..
             } => {
                 self.starts += 1;
+                self.start_voice_setup(voice, slot, volume, pitch);
                 let looped =
                     self.slots
                         .iter()
@@ -146,7 +180,7 @@ impl TyreAudioCore {
                     voice as i32,
                     slot as i32,
                     volume as i32,
-                    self.pitch(slot, control, pitch),
+                    self.pitch(voice, slot, control, pitch),
                     0,
                     looped,
                 ]);
@@ -165,12 +199,13 @@ impl TyreAudioCore {
                     voice as i32,
                     0,
                     0,
-                    self.pitch(slot, control, pitch),
+                    self.pitch(voice, slot, control, pitch),
                     0,
                     0,
                 ]);
             }
             TyreCommand::Stop { voice, fade_ticks } => {
+                self.setups.remove(&voice);
                 out.extend([CMD_STOP, voice as i32, 0, 0, 0, fade_ticks as i32, 0]);
             }
         }
@@ -185,8 +220,8 @@ impl TyreAudioCore {
         out
     }
 
-    /// Playing voices as `[channel, slot, volume, control, pitch]` (channel 0 front squeal, 1
-    /// rear squeal, 2 rumble), then `[ticks, starts]` as the last two entries.
+    /// Playing voices as `[channel, slot, volume, control, rate]` (channel 0 front squeal, 1
+    /// rear squeal, 2 rumble; rate as in the commands), then `[ticks, starts]` as the last two entries.
     pub fn state(&self) -> Vec<i32> {
         let mut v = Vec::new();
         for a in self.sounds.active() {
@@ -195,7 +230,7 @@ impl TyreAudioCore {
                 a.slot as i32,
                 a.volume as i32,
                 a.control as i32,
-                self.pitch(a.slot, a.control, a.pitch),
+                self.pitch(a.voice, a.slot, a.control, a.pitch),
             ]);
         }
         v.push(self.ticks as i32);
@@ -287,9 +322,9 @@ mod tests {
             .find(|c| c[0] == CMD_START && c[2] == 0x2a)
             .expect("front squeal");
         assert_eq!(start[6], 1, "looped");
-        // Controller 10: (10 - 64) * 5 * 100 >> 6 = -422 cents.
-        let want = (4096.0 * 2f64.powf(-422.0 / 1200.0)).round() as i32;
-        assert_eq!(start[4], want);
+        // Controller 10: (10 - 64) * 5 * 100 >> 6 = -422 cents on top of the slot detune.
+        let detune = core.slots().iter().find(|s| s.id == 0x2a).unwrap().detune_cents;
+        assert_eq!(start[4], voice_rate(0x1000, detune - 422) as i32);
         assert!(core.state().len() > 2);
         v[0] = 0.0;
         v[1] = 0.0;

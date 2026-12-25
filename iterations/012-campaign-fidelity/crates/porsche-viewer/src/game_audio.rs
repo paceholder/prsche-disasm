@@ -102,7 +102,14 @@ impl MusicDirectorCore {
     pub fn tick(&mut self, playing: bool, volume: i32) {
         let r = &mut self.rand;
         self.player
-            .tick(StreamStatus { playing, volume }, &mut || r.draw());
+            .tick(
+                StreamStatus {
+                    playing,
+                    volume,
+                    ..Default::default()
+                },
+                &mut || r.draw(),
+            );
     }
     pub fn take_commands(&mut self) -> Vec<i32> {
         self.player

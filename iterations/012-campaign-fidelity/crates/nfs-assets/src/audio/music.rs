@@ -17,6 +17,21 @@ pub const NONE_FADE_MS: i32 = 150;
 /// Playlist capacity (`u8[128]` at +0xe8).
 pub const PLAYLIST_MAX: usize = 128;
 
+/// Original-port behaviours (`experimental-original-port`): their evidence is upstream's
+/// proofs (runs 643 / 667) plus a decompile read, not our own Unicorn recording.
+const ORIGINAL: bool = cfg!(feature = "experimental-original-port");
+
+/// The random value of the original, `|0x538040() + GetTickCount()|` as a 32-bit `abs`
+/// (`abs(INT32_MIN)` stays negative, so a pick can be negative, 0x4ad9c0 / 0x4ae4d0). Without
+/// the feature: `& 0x7fffffff`.
+fn abs_pick(raw: u32) -> i64 {
+    if ORIGINAL {
+        (raw as i32).wrapping_abs() as i64
+    } else {
+        (raw & 0x7fff_ffff) as i64
+    }
+}
+
 /// `Audio_MusicVolume` 0x4a82f0.
 pub fn music_volume(level: i32) -> i32 {
     (MUSIC_SCALE * level) >> 7
@@ -41,6 +56,13 @@ pub enum StreamCommand {
 pub struct StreamStatus {
     pub playing: bool,
     pub volume: i32,
+    /// `Some(+0xa4)` (buffered ms) when the stream is starving: `+0xa0 > +0xa4`, `+0x84 != 0`
+    /// and `+0xa4 < 0x226`. Only read with `experimental-original-port` (0x4ad9c0, error −5).
+    pub starving_ms: Option<i32>,
+    /// `+0x6c == 0`: no stream buffer could be allocated (error −4, 0x4ad9c0 state 2).
+    pub no_buffer: bool,
+    /// `+0x70 < 0`: no stream slot (error −3, 0x4ad9c0 state 2).
+    pub no_stream: bool,
 }
 
 /// Switch state `+0x14`.
@@ -75,6 +97,8 @@ pub struct MusicPlayer {
     state: SwitchState,
     /// `+0x18`.
     changed: bool,
+    /// `+0x1c`: 0, −3 stream not created, −4 buffer not allocated, −5 starved.
+    error: i32,
     /// `+0x20`.
     fade_ms: i32,
     /// `+0x24`.
@@ -103,6 +127,7 @@ impl MusicPlayer {
             on: false,
             state: SwitchState::Idle,
             changed: false,
+            error: 0,
             fade_ms: 0,
             shuffle: false,
             current: None,
@@ -130,6 +155,10 @@ impl MusicPlayer {
     }
     pub fn state(&self) -> SwitchState {
         self.state
+    }
+    /// `+0x1c` (0x4ad9c0; set only with `experimental-original-port`).
+    pub fn error(&self) -> i32 {
+        self.error
     }
     pub fn is_on(&self) -> bool {
         self.on
@@ -175,7 +204,13 @@ impl MusicPlayer {
     }
 
     fn open_current(&mut self) {
-        let file = self.playlist[self.index as usize] as usize;
+        // A negative index (abs(INT32_MIN) pick) reads outside the playlist in the original;
+        // here nothing starts.
+        let Some(&entry) = usize::try_from(self.index).ok().and_then(|i| self.playlist.get(i))
+        else {
+            return;
+        };
+        let file = entry as usize;
         self.current = Some(file);
         self.commands.push(StreamCommand::Start { file });
         self.state = SwitchState::Started;
@@ -198,9 +233,10 @@ impl MusicPlayer {
         }
         self.shuffle = self.front_end || self.random_playlist;
         let n = self.len as i64;
-        let r = |rng: &mut dyn FnMut() -> u32| (rng() & 0x7fff_ffff) as i64;
+        let r = |rng: &mut dyn FnMut() -> u32| abs_pick(rng());
+        let at = |p: &[u8; PLAYLIST_MAX], i: i64| usize::try_from(i).ok().map_or(0, |i| p[i]);
         let next = if mode == 1 {
-            let pick = self.playlist[(r(rng) % n) as usize];
+            let pick = at(&self.playlist, r(rng) % n);
             self.playlist[..saved_len].copy_from_slice(&saved[..saved_len]);
             if saved_len < PLAYLIST_MAX {
                 self.playlist[saved_len] = pick;
@@ -208,7 +244,7 @@ impl MusicPlayer {
             self.len = saved_len;
             saved_len as i32
         } else if mode == 2 {
-            self.playlist[0] = self.playlist[(r(rng) % n) as usize];
+            self.playlist[0] = at(&self.playlist, r(rng) % n);
             self.len = 0;
             0
         } else if n == 1 {
@@ -339,12 +375,29 @@ impl MusicPlayer {
     /// `lose*`, `win*`, `vic*` tracks play at the music level itself (0x4adbf9..0x4adc70).
     fn is_jingle(name: &str) -> bool {
         let n = name.as_bytes();
-        n.starts_with(b"lose") || n.starts_with(b"win") || n.starts_with(b"vic")
+        let prefix = |p: &[u8]| {
+            if ORIGINAL {
+                // `_strnicmp` (0x5a2210), 0x5d1bdc / 0x5d1bd8 / 0x5d1bd4.
+                n.len() >= p.len() && n[..p.len()].eq_ignore_ascii_case(p)
+            } else {
+                n.starts_with(p)
+            }
+        };
+        prefix(b"lose") || prefix(b"win") || prefix(b"vic")
     }
 
     /// `Music_Tick` 0x4ad9c0 (sync task, every 25 audio-library ticks).
     pub fn tick(&mut self, status: StreamStatus, rng: &mut dyn FnMut() -> u32) {
         self.status = status;
+        if ORIGINAL && self.error == 0 && self.state != SwitchState::Started && status.playing {
+            if let Some(ms) = status.starving_ms {
+                // Starved stream: error −5, ramp to 0 over the buffered time, state 2.
+                self.error = -5;
+                self.commands.push(StreamCommand::Fade { ms, volume: 0 });
+                self.fade_ms = ms;
+                self.state = SwitchState::Started;
+            }
+        }
         match self.state {
             SwitchState::Idle => {
                 if status.playing || self.index < 0 {
@@ -356,7 +409,7 @@ impl MusicPlayer {
                 } else if n > 0 {
                     let i = self.index as i64;
                     self.index = if self.shuffle {
-                        (((rng() & 0x7fff_ffff) as i64 % (n - 1) + 1 + i) % n) as i32
+                        ((abs_pick(rng()) % (n - 1) + 1 + i) % n) as i32
                     } else {
                         ((i + 1) % n) as i32
                     };
@@ -374,6 +427,22 @@ impl MusicPlayer {
                 }
             }
             SwitchState::Started => {
+                if ORIGINAL && (status.no_buffer || status.no_stream) {
+                    // Errors −4 / −3: stop with the end marker and go to "stopped" (index −1).
+                    self.error = if status.no_buffer { -4 } else { -3 };
+                    if status.playing {
+                        self.commands.push(StreamCommand::Fade {
+                            ms: status.starving_ms.unwrap_or(0),
+                            volume: 0,
+                        });
+                    }
+                    self.changed = true;
+                    self.on = false;
+                    self.current = None;
+                    self.state = SwitchState::Stopping;
+                    self.index = -1;
+                    return;
+                }
                 if !status.playing {
                     return;
                 }
@@ -505,14 +574,23 @@ mod tests {
     const PLAYING: StreamStatus = StreamStatus {
         playing: true,
         volume: 79,
+        starving_ms: None,
+        no_buffer: false,
+        no_stream: false,
     };
     const ENDED: StreamStatus = StreamStatus {
         playing: false,
         volume: 79,
+        starving_ms: None,
+        no_buffer: false,
+        no_stream: false,
     };
     const SILENT: StreamStatus = StreamStatus {
         playing: true,
         volume: 0,
+        starving_ms: None,
+        no_buffer: false,
+        no_stream: false,
     };
 
     fn race_player() -> MusicPlayer {
@@ -738,5 +816,99 @@ mod tests {
         m.tick(SILENT, &mut seq(&[0]));
         m.toggle(&mut seq(&[7]));
         assert_eq!((m.state(), m.index()), (SwitchState::Pending, 7));
+    }
+
+    /// `Music_SetVolume` 0x4ae8c0 on the integer cases of upstream run 643.
+    #[test]
+    fn set_volume_cases_of_run_643() {
+        let status = |v| StreamStatus { volume: v, ..PLAYING };
+        // vol 100, fade 500, status 40, v 80: the running fade is rescaled.
+        let mut m = race_player();
+        m.volume = 100;
+        m.fade_ms = 500;
+        m.set_status(status(40));
+        m.set_volume(80, &mut seq(&[0]));
+        assert_eq!(
+            m.take_commands(),
+            vec![StreamCommand::SetVolume(32), StreamCommand::Fade { ms: 200, volume: 0 }]
+        );
+        // fade 10, status 1: the rescaled time is 0 ticks, so the volume is set at once ...
+        let mut m = race_player();
+        m.volume = 100;
+        m.fade_ms = 10;
+        m.set_status(status(1));
+        m.set_volume(80, &mut seq(&[0]));
+        assert_eq!(m.take_commands(), vec![StreamCommand::SetVolume(80)]);
+        // ... unless a start is pending (state 2).
+        let mut m = race_player();
+        m.volume = 100;
+        m.fade_ms = 10;
+        m.state = SwitchState::Started;
+        m.set_status(status(1));
+        m.set_volume(80, &mut seq(&[0]));
+        assert_eq!(m.take_commands(), vec![]);
+        // Stream volume 0 or −5: fallback, volume at once.
+        for v in [0, -5] {
+            let mut m = race_player();
+            m.volume = 100;
+            m.fade_ms = 500;
+            m.set_status(status(v));
+            m.set_volume(80, &mut seq(&[0]));
+            assert_eq!(m.take_commands(), vec![StreamCommand::SetVolume(80)]);
+        }
+        // Old volume 0: Music_Play(NULL, 0) follows.
+        let mut m = race_player();
+        m.volume = 0;
+        m.set_volume(80, &mut seq(&[2]));
+        assert!(m.take_commands().iter().any(|c| matches!(c, StreamCommand::Start { .. })));
+    }
+
+    #[cfg(feature = "experimental-original-port")]
+    #[test]
+    fn pick_is_abs_with_int_min_negative() {
+        // Run 643 sums: −253 and INT32_MIN. n = 11, nothing playing (index −1).
+        let mut m = race_player();
+        m.play(None, 0, &mut seq(&[(-253i32) as u32]));
+        assert_eq!(m.index(), (253 % 10 + 1 - 1) % 11);
+        let mut m = race_player();
+        m.play(None, 0, &mut seq(&[0x8000_0000]));
+        assert_eq!(m.index(), -8, "abs(INT32_MIN) stays negative: INT32_MIN % 10 = -8");
+        assert!(m.take_commands().iter().all(|c| !matches!(c, StreamCommand::Start { .. })));
+    }
+
+    #[cfg(feature = "experimental-original-port")]
+    #[test]
+    fn jingle_prefix_is_case_insensitive_and_plays_at_the_music_level() {
+        let mut m = MusicPlayer::new(vec!["WIN01-a-b".into(), "game01-a-b".into()], 127);
+        m.set_playlist(&[0]);
+        m.play(None, 0, &mut seq(&[0]));
+        m.tick(PLAYING, &mut seq(&[0]));
+        assert!(m.take_commands().contains(&StreamCommand::Fade { ms: START_RAMP_MS, volume: 127 }));
+        let mut m = MusicPlayer::new(vec!["game01-a-b".into()], 127);
+        m.set_playlist(&[0]);
+        m.play(None, 0, &mut seq(&[0]));
+        m.tick(PLAYING, &mut seq(&[0]));
+        assert!(m.take_commands().contains(&StreamCommand::Fade { ms: START_RAMP_MS, volume: 79 }));
+    }
+
+    #[cfg(feature = "experimental-original-port")]
+    #[test]
+    fn starvation_and_stream_errors() {
+        let mut m = race_player();
+        m.play(None, 0, &mut seq(&[0]));
+        m.tick(PLAYING, &mut seq(&[0]));
+        m.take_commands();
+        assert_eq!(m.state(), SwitchState::Idle);
+        m.tick(StreamStatus { starving_ms: Some(300), ..PLAYING }, &mut seq(&[0]));
+        assert_eq!(m.error(), -5);
+        assert!(m.take_commands().contains(&StreamCommand::Fade { ms: 300, volume: 0 }));
+        // The same tick then runs the state 2 branch: the ramp to the target follows.
+        assert_eq!(m.state(), SwitchState::Idle);
+        // Errors −4 / −3 in state 2: stop, index −1.
+        let mut m = race_player();
+        m.play(None, 0, &mut seq(&[0]));
+        assert_eq!(m.state(), SwitchState::Started);
+        m.tick(StreamStatus { no_buffer: true, ..ENDED }, &mut seq(&[0]));
+        assert_eq!((m.error(), m.index(), m.state()), (-4, -1, SwitchState::Stopping));
     }
 }

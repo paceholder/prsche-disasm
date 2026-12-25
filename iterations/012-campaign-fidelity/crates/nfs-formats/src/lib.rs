@@ -224,7 +224,10 @@ pub use career::{
 };
 
 pub mod bnk;
-pub use bnk::{decode_patch, parse_bnk, wav_bytes, Bnk, BnkCodec, BnkPatch, BNK_MAGIC};
+pub use bnk::{
+    cents_to_rate, decode_patch, parse_bnk, patch_header_offset, patch_records, voice_pitch_cents, voice_rate, voice_rate_mul,
+    wav_bytes, Bnk, BnkCodec, BnkPatch, PatchRecord, BNK_MAGIC, PITCH_SCALE_TABLE,
+};
 
 pub mod ea_stream;
 pub use ea_stream::{parse_ea_stream, EaStream, SCHL_MAGIC};

@@ -8,8 +8,14 @@ export const START_SECS = 0x1c0 / SCHED_HZ;
 // FEScreen_UpdateMusic 0x4d1bd0.
 export const SCREEN_FADE_MS = 1500;
 export const NONE_FADE_MS = 150;
-// Approximation A51: Music_Tick 0x4ad9c0 runs every 25 audio-library ticks (rate unknown).
+// Approximation A51 (default): Music_Tick 0x4ad9c0 every 100 ms.
 export const MUSIC_TICK_MS = 100;
+// Original (experimental-original-port): TIMER_init(0x80) 0x4a5410 = 128 Hz, the sync task has
+// period 25 (0x4ae010), so Music_Tick runs every 25/128 s = 195.3 ms (read from upstream's
+// clock_worker / window_scheduler proofs, not recorded).
+export const MUSIC_TICK_ORIGINAL_MS = (25 * 1000) / 128;
+// 0x5366e0 has no catch-up: after a run the next due time is `now + period`.
+export const nextMusicDue = (now, period = MUSIC_TICK_ORIGINAL_MS) => now + period;
 
 // BIGF table of contents (big-endian: magic, size, count, header size; then offset, size, name\0).
 export function parseVivToc(bytes) {
@@ -237,4 +243,30 @@ export function holdFor(waitMs, setTimer = setTimeout) {
 export function launchWaitMs(frames, rate, detuneCents = 0) {
   if (!(frames > 0) || !(rate > 0)) return 0;
   return Math.ceil((frames / rate) / 2 ** (detuneCents / 1200) * 1000);
+}
+
+// Audio-library tick of the envelope and fade appliers (unrecovered; 100 Hz as A8 / A110).
+export const AUDIO_TICK_S = 0.01;
+const HELD = 0x7fffffff;
+
+// First envelope segment of a voice set-up `[cents, level, envStart, envTicks, envTarget]` (wasm
+// voice_setup, 0x590420: +0x34 start level, +0x38 ticks, step to the target) as a linear gain ramp
+// in 0..1, or null when the voice has no envelope (default {held, 127}). The ramp shape, the tick
+// rate and holding the target after the first segment are approximations (A109): the per-tick
+// applier is not recovered.
+export function envelopeRamp(setup, tickS = AUDIO_TICK_S) {
+  if (!setup || setup.length < 5) return null;
+  const [, , start, ticks, target] = setup;
+  if (ticks === HELD && start === 127) return null;
+  const g = x => Math.max(0, Math.min(1, x / 127));
+  if (ticks === HELD) return { start: g(start), target: g(start), seconds: 0 };
+  return { start: g(start), target: g(target), seconds: Math.max(0, ticks) * tickS };
+}
+
+// Length of a stream fade in the original (Audio_FadeStream 0x566ae0 -> Audio_FadeVoice 0x565dd0,
+// recorded): ms / 10 ticks (truncated), at least one, at the library tick (AUDIO_TICK_S, assumed
+// 100 Hz). A 5 ms start ramp becomes one 10 ms tick. The linear shape is our assumption: the
+// per-tick applier is not recovered (A50).
+export function streamFadeMs(ms) {
+  return Math.max(Math.trunc(ms / 10), 1) * AUDIO_TICK_S * 1000;
 }

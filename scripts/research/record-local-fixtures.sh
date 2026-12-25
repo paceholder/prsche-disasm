@@ -73,6 +73,8 @@ run replay-car-light.py --tracks --polygons "$ROOT/local/derived/support" --out 
 run replay-car-draw.py --fixtures "$OUT" --out "$OUT/car-draw-cars.tsv"
 # The D3D7 state of every car part draw and the draw order (change original-car-materials, wheel page).
 run replay-car-wheel-draw.py --fixtures "$OUT" --out "$OUT/car-wheel-draw.tsv"
+# Voice set-up of every slot of SND_coll, fesfx and sd1b (change upstream-cpp-audio-music 3.3).
+run replay-voice-setup.py --banks "$OUT"
 
 echo "wrote $(ls "$OUT" | wc -l | tr -d ' ') files to $OUT"
 if [ "${1:-}" = "--check" ]; then
