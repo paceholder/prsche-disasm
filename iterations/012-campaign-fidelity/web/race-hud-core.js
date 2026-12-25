@@ -84,7 +84,9 @@ const f32 = Math.fround;
 // The config used for a screen [VA 0x41f7a0, 0x41ebf0, 0x41eff0, 0x41fb40]: a record whose hud2
 // resolution matches and whose name is "Config <index+1>"; otherwise record `index` converted
 // to the screen (fraction * 640x480, anchored, divided by the screen size).
-export function selectConfig(records, index, W, H) {
+// `overrides`: display options edited on the options screen or by the race keys (they live in
+// the hud2 record in memory and are written back to nfs5-2.hud by 0x41ea50; A85).
+export function selectConfig(records, index, W, H, overrides = null) {
   const name = `Config ${index + 1}`;
   const match = records.find(r => r.width === W && r.height === H && r.name === name);
   const base = match ?? records[index] ?? records[0];
@@ -107,6 +109,7 @@ export function selectConfig(records, index, W, H) {
   }
   const options = {};
   OPTION_NAMES.forEach((key, i) => { options[key] = base.hud2.getInt32(0x30 + 4 * i, true); });
+  if (overrides) for (const key of OPTION_NAMES) if (Number.isInteger(overrides[key])) options[key] = overrides[key];
   const hud1 = base.hud1;
   return {
     name, matched: Boolean(match), hud1, hud2: base.hud2, options,
@@ -114,13 +117,141 @@ export function selectConfig(records, index, W, H) {
     slots: fracs.map(([fx, fy], i) => ({
       x: Math.trunc(f32(fx * W)), y: Math.trunc(f32(fy * H)), w: sizes[i][0], h: sizes[i][1],
     })),
-    // +0x14: high byte = alpha of the dark gauge backing (0: none; F8 toggles it) [VA 0x41e5c0, 0x41e540].
-    translucency: hud1.getUint32(0x14, true) >>> 24,
+    // +0x14: high byte = alpha of the dark backings (0: none). Hud_Build sets it from TRANSLUCENCY:
+    // 0 ("on") -> 0x80 [0x5ccb34], else 0 [VA 0x424460, 0x41e540, 0x41e590, 0x420f30]; F8 toggles it.
+    // Without `overrides` (the default build) the shipped byte of the record stands: the
+    // TRANSLUCENCY mapping is read, not recorded (experimental options path).
+    translucency: overrides ? translucencyAlpha(options.translucency) : hud1.getUint32(0x14, true) >>> 24,
+    fractions: fracs,
     colors: [0x18, 0x1c, 0x20, 0x24, 0x28, 0x2c, 0x30].map(o => hud1.getUint32(o, true)),
     fonts: [cstr(new Uint8Array(hud1.buffer, hud1.byteOffset), 0x4c, 24),
       cstr(new Uint8Array(hud1.buffer, hud1.byteOffset), 0x64, 24),
       cstr(new Uint8Array(hud1.buffer, hud1.byteOffset), 0x7c, 24)],
   };
+}
+
+// Alpha of the dark backings for a TRANSLUCENCY value (0 = "on") [VA 0x420f30, 0x5ccb34 = 0x80].
+export const BACKING_ALPHA = 0x80;
+export function translucencyAlpha(translucency) {
+  return translucency === 0 ? BACKING_ALPHA : 0;
+}
+
+// --- Display options screen (FEData/Layouts/display.lay, "Anzeige") ---------------------------
+// Accessor `Display.<name>` -> race-config key and its choice strings (festrings ids), in value
+// order [VA 0x4e4f70: FUN_004bb680(name, key, list); lists 0x5b6c48..0x5b6d18]. `option` is the
+// hud2 field (OPTION_NAMES) the screen writes back into the selected config's record when it
+// closes [VA 0x4cb860 -> setters 0x420e10..0x421010, 0x41ea50 rewrites nfs5-2.hud].
+export const DISPLAY_OPTIONS = [
+  { accessor: "Display.ScreenLayout", key: 0x5b, option: null, strings: [1824, 1825, 1826, 1827] },
+  { accessor: "Display.Speedometer", key: 0x5c, option: "speedometer", strings: [1500, 1801, 1802] },
+  { accessor: "Display.SpeedUnits", key: 0x5d, option: "speedUnits", strings: [1803, 1804] },
+  { accessor: "Display.Tach", key: 0x5e, option: "tachometer", strings: [1500, 1801, 1802] },
+  { accessor: "Display.Damage", key: 0x5f, option: "damageDisplay", strings: [1500, 1805, 1806, 1807] },
+  { accessor: "Display.Map", key: 0x60, option: "map", strings: [1500, 1808, 1809, 1830] },
+  { accessor: "Display.MapScale", key: 0x61, option: "mapScale", strings: [1810, 1811, 1812, 1813, 1814] },
+  { accessor: "Display.OppList", key: 0x62, option: "opponentList", strings: [1500, 1832, 1833] },
+  { accessor: "Display.SplitTimes", key: 0x63, option: "splitTimes", strings: [1500, 1816, 1817, 1819] },
+  { accessor: "Display.DispCols", key: 0x64, option: "displayColors", strings: [1821, 1822, 1823] },
+  { accessor: "Display.Translucency", key: 0x66, option: "translucency", strings: [1501, 1500] },
+  { accessor: "Display.RearView", key: 0x67, option: "rearViewMirror", strings: [1500, 1501] },
+  { accessor: "Display.RecordTime", key: 0x68, option: "recordTime", strings: [1500, 1501] },
+  { accessor: "Display.Gear", key: 0x69, option: "gear", strings: [1500, 1501] },
+];
+
+// The hud2 options of config `index` as shipped (before any edit).
+export function configOptions(records, index) {
+  const r = records[index] ?? records[0];
+  const out = {};
+  if (r) OPTION_NAMES.forEach((key, i) => { out[key] = r.hud2.getInt32(0x30 + 4 * i, true); });
+  return out;
+}
+
+// In-race HUD keys (fe.txt: I_TOGGLEHUD F5, I_TOGGLEREARVIEW F6, I_TOGGLEMAP F7,
+// I_HUDTRANSPARENCY F8, I_CYCLEHUD 1, I_CYCLEMAP 2, I_ZOOMINMAP numpad -, I_ZOOMOUTMAP numpad +;
+// actions 0x18..0x1f = ids 0x207..0x20e [VA 0x4b4274, dispatcher 0x4152e0]). They edit the
+// selected record in memory (not the files) and keep the HUD state `s`:
+// { shown, map, mapScale, rearViewMirror, savedMap, alpha }. I_CYCLEHUD's predicate 0x427ac0
+// always returns 0 in this build, so key 1 does nothing.
+export const HUD_KEYS = {
+  F5: "toggleHud", F6: "toggleMirror", F7: "toggleMap", F8: "translucency",
+  Digit2: "cycleMap", NumpadSubtract: "zoomIn", NumpadAdd: "zoomOut",
+};
+export function hudKey(s, action) {
+  const n = { ...s };
+  switch (action) {
+    case "toggleHud": // 0x4273b0
+      if (n.shown) {
+        n.shown = false;
+        n.mapWasOn = n.map !== 0;
+        if (n.mapWasOn) { n.savedMap = n.map; n.map = 0; }
+        n.mirrorWasOn = n.rearViewMirror !== 0;
+        if (n.mirrorWasOn) n.rearViewMirror = 0;
+      } else {
+        n.shown = true;
+        if (n.mapWasOn) n.map = n.savedMap ?? 1;
+        if (n.mirrorWasOn) n.rearViewMirror = 1;
+      }
+      break;
+    case "toggleMirror": // 0x427550
+      if (n.rearViewMirror !== 0) n.rearViewMirror = 0;
+      else if (n.shown) n.rearViewMirror = 1;
+      break;
+    case "toggleMap": // 0x427360: 0x41e6e0 saves and clears, 0x41e690 restores (1 if nothing saved)
+      if (n.map !== 0) { n.savedMap = n.map; n.map = 0; }
+      else if (n.shown) { n.map = n.savedMap ?? 1; n.savedMap = null; }
+      break;
+    case "cycleMap": // 0x426740: radar -> static, rotating -> radar, else -> rotating
+      n.map = n.map === 3 ? 2 : n.map === 1 ? 3 : 1;
+      break;
+    case "zoomIn": // 0x427600 -> 0x41e620
+      n.mapScale = n.mapScale === 0 ? 2 : Math.min(4, n.mapScale + 1);
+      break;
+    case "zoomOut": // 0x427630 -> 0x41e5e0
+      n.mapScale = Math.max(1, n.mapScale - 1);
+      break;
+    case "translucency": // 0x4275d0: 0x41e5c0 ? 0x41e540 : 0x41e590
+      n.alpha = n.alpha === 0 ? BACKING_ALPHA : 0;
+      break;
+    default:
+      return s;
+  }
+  return n;
+}
+
+// Preview of the options screen (`NFS5.HUD` control, FEHudDisplayControl draw 0x4cb970): the
+// road picture hud.fsh shape 0 over 240x180, then one hud.fsh shape per shown element at its slot
+// fraction of the selected config * (240, 180), sized shape * (640/W, 480/H). Order and shapes:
+// damage (1 car icon: 3 at S3; 2 bar graph: 1 at S3; 3 percentages: 2 at S5), map (1, 2: 4;
+// 3: 5 at S8), opponent list (6 at S4), mirror (7 at S10), split times (10 at S11), gear (11 at
+// S0), tachometer (1: 12 at S12; 2: 14 at S6), speedometer (1: 12 at S1; 2: 13 at S7).
+// `cfg` from selectConfig at W x H; `sizes(shape)` -> [w, h]. Items {shape, x, y, w, h} relative
+// to the control.
+export const PREVIEW_W = 240;
+export const PREVIEW_H = 180;
+export function hudPreviewDraws(cfg, W, H, sizes) {
+  const o = cfg.options;
+  const out = [{ shape: 0, x: 0, y: 0, w: PREVIEW_W, h: PREVIEW_H }];
+  const sx = DESIGN_W / W;
+  const sy = DESIGN_H / H;
+  const put = (shape, slot) => {
+    const [fx, fy] = cfg.fractions[slot];
+    const [w, h] = sizes(shape);
+    out.push({ shape, x: fx * PREVIEW_W, y: fy * PREVIEW_H, w: w * sx, h: h * sy });
+  };
+  if (o.damageDisplay === 1) put(3, 3);
+  else if (o.damageDisplay === 2) put(1, 3);
+  else if (o.damageDisplay === 3) put(2, 5);
+  if (o.map === 1 || o.map === 2) put(4, 8);
+  else if (o.map === 3) put(5, 8);
+  if (o.opponentList !== 0) put(6, 4);
+  if (o.rearViewMirror !== 0) put(7, 10);
+  if (o.splitTimes !== 0) put(10, 11);
+  if (o.gear !== 0) put(11, 0);
+  if (o.tachometer === 1) put(12, 12);
+  else if (o.tachometer === 2) put(14, 6);
+  if (o.speedometer === 1) put(12, 1);
+  else if (o.speedometer === 2) put(13, 7);
+  return out;
 }
 
 // Gauge settings of a car: nfs5.car record (0x670 bytes) +0x300..+0x322, written by the front end
@@ -158,14 +289,20 @@ export function gaugePacks(night, units) {
 
 // Dial value in gauge units [VA 0x42e840, 0x42f660]: speedometer ftol(v * 3.6 or * 2.2374139),
 // v = car+0xec4 in m/s; tachometer ftol(rpm * (R - 750) / R + 750) / 10, R = redline car+0xee0.
+// The x87 runs at 53-bit precision (CRT start-up): f32 · f32 is exact in a double and `ftol`
+// truncates it unrounded, so no f32 rounding before the truncation (recorded,
+// replay-hud-gauges.py: 50 m/s · 3.5999999 = 179.999995 shows 179).
 export function speedoUnits(speedEc4, units = 0) {
-  return Math.trunc(f32(speedEc4 * (units ? 2.2374138832092285 : 3.5999999046325684)));
+  return Math.trunc(f32(speedEc4) * (units ? 2.2374138832092285 : 3.5999999046325684));
+}
+// HTach ctor tail [VA 0x42f501..0x42f532]: this+0xa9d0 = f32((R - 750) / R), R the int car+0xee0.
+export function tachFactor(redline) {
+  const R = Math.trunc(redline);
+  return R > 0 ? f32((R - 750) / R) : 0;
 }
 export function tachUnits(rpm, redline) {
-  const R = Math.trunc(redline);
-  if (!(R > 0)) return 0;
-  const k = f32((R - 750) / R);
-  return Math.trunc(Math.trunc(f32(rpm * k + 750)) / 10);
+  if (!(Math.trunc(redline) > 0)) return 0;
+  return Math.trunc(Math.trunc(f32(rpm) * tachFactor(redline) + 750) / 10);
 }
 
 // Needle angle (radians, counter-clockwise, y up) for a dial value [VA 0x4212a0, 0x421650]:
@@ -292,6 +429,116 @@ export function damageDraws() {
     }
   }
   return out;
+}
+
+// --- Digital gauges (SPEEDOMETER / HUDTACHOMETER == 1) -----------------------------------------
+// HSpeed (S1) [VA 0x42e570]: ftol(car+0xec4 * 3.6 | * 2.2374139), label "km/h" (11) / "mph" (20);
+// zero-padded to 3 digits ("00" below 10, "0" below 100); "000" while car+0xec4 < 1.0 [0x5b24a8].
+export function digitalSpeedText(speedEc4, units = 0) {
+  if (!(speedEc4 >= 1)) return "000";
+  const v = speedoUnits(speedEc4, units);
+  return v < 10 ? `00${v}` : v < 100 ? `0${v}` : String(v);
+}
+// HTachDigital (S12) [VA 0x42f740]: ftol(car+0xdb4) rpm, label "rpm" (18144); padded to 4 digits,
+// "0000" below 1.
+export function digitalRpmText(rpm) {
+  const v = Math.trunc(rpm);
+  if (!(v >= 1)) return "0000";
+  return v < 10 ? `000${v}` : v < 100 ? `00${v}` : v < 1000 ? `0${v}` : String(v);
+}
+
+// --- Text damage panel HTextDamage (S3, DAMAGEDISPLAY 2 bar graph / 3 percentages) -------------
+// Rows [VA 0x42f900 ctor, 0x430870 layout, 0x430150 update]: labels 13 drivetrain, 14 steering,
+// 15 body, 16 handling at y + trunc(h * i / 5), x + padX (unviers9b, list grey +0x1c); values
+// right-aligned at x + w - padX (unviers9bi, accent), only in mode 3 ("N%", "0%" for 0); label
+// "damage" (12) in UniversC12b grey +0x18 at the bottom like the combo labels. Values (ftol):
+// drivetrain Car_DamageEngine 0x4938a0, steering (zone 0 + zone 2) / 2 0x493960, body sum of
+// zones 0..8 * 0.083333336 0x493c90, handling Car_AlignmentNoise 0x493bc0. Without installed
+// parts (Quick Race, A30) 0x4938a0 is zone 1 and 0x493bc0 is 0.
+export const TEXT_DAMAGE_LABELS = [13, 14, 15, 16];
+export function textDamageValues(zones) {
+  const z = i => Math.fround(zones[i] ?? 0);
+  let body = 0;
+  for (let i = 0; i < 9; i++) body += z(i);
+  return [z(1), (z(0) + z(2)) * 0.5, body * 0.083333336, 0].map(v => Math.trunc(v));
+}
+export function textDamagePercent(v) {
+  return v === 0 ? "0%" : `${v}%`;
+}
+export function textDamageRowY(box, i) {
+  return box.y + Math.trunc((box.h * i) / 5);
+}
+// Bar graph of row i (mode 2) [VA 0x430535..0x430851]: from x + padX, width w - 2 padX, top
+// y_i + 4 [0x5b2404] + label text height, height hud1 +0x3c; filled trunc(v * width / 100) in
+// hud1 +0x28, the rest in hud1 +0x2c (not drawn at 100).
+export function textDamageBars(box, i, value, padX, textH, barH, fill, rest) {
+  const x = box.x + padX;
+  const w = box.w - 2 * padX;
+  const y = textDamageRowY(box, i) + 4 + textH;
+  const f = Math.trunc((value * w) / 100);
+  const out = [{ x, y, w: f, h: barH, color: fill }];
+  if (value !== 100) out.push({ x: x + f, y, w: w - f, h: barH, color: rest });
+  return out;
+}
+
+// --- Wrong way HWrongWay (ctor 0x436ea0, update 0x436f70, layout 0x437360) ----------------------
+// Not one of the configurable elements: shown while car+0xd30 != 0 (counted by 0x4a7660 while the
+// car points against its track node), after step 0x1c0, outside race type 9 and replays
+// [VA 0x425950]. Text 18159 in UniversC12b, colour 0xfffab400 (fixed, not DISPLAYCOLORS).
+export const WRONG_WAY_COLOR = 0xfffab400;
+// Blink [VA 0x436f70]: timer += step - lastStep (lastStep only advances while the element is
+// updated); visible -> hidden after more than 0x40 steps, hidden -> visible after more than 0x20.
+// The state starts visible with lastStep 0, so the first update after a long gap hides it first.
+export function wrongWayBlink(prev, step) {
+  const s = prev ?? { timer: 0, visible: true, last: 0 };
+  let timer = s.timer + (step - s.last);
+  let visible = s.visible;
+  if ((visible && timer > 0x40) || (!visible && timer > 0x20)) {
+    visible = !visible;
+    timer = 0;
+  }
+  return { timer, visible, last: step };
+}
+// Layout [VA 0x437360]: centre (W/2, H/2) (integer halves); text at (ftol(cx - w/2), cy); frame
+// left/right ftol(cx -/+ w/2 -/+ 5), top cy - 5, bottom ftol(cy + h + 5); each corner two 5 px
+// lines [VA 0x436fcb..0x437345, line queue 0x419e90]. Lines as [x0, y0, x1, y1].
+export function wrongWayLines(W, H, textW, textH) {
+  const cx = Math.trunc(W / 2);
+  const cy = Math.trunc(H / 2);
+  const tx = cx - textW * 0.5;
+  const L = Math.trunc(tx - 5);
+  const R = Math.trunc(cx + textW * 0.5 + 5);
+  const T = cy - 5;
+  const B = Math.trunc(cy + textH + 5);
+  return {
+    textX: Math.trunc(tx), textY: cy,
+    lines: [
+      [L, T, L + 5, T], [L, T, L, T + 5],
+      [L, B, L + 5, B], [L, B, L, B - 5],
+      [R - 5, T, R, T], [R, T, R, T + 5],
+      [R - 5, B, R, B], [R, B, R, B - 5],
+    ],
+  };
+}
+
+// --- Rear-view mirror HRearview (S10, ctor 0x42c510, update 0x42c740) -------------------------
+// No tray box (ctor 0x433f90 with the no-box flag); the 3D view fills the slot; around it a bevel
+// frame of 4 px ([0x5cce30]) drawn by 0x435a20 when the box did not move since the last frame and
+// the no-alpha mode is off. Style 0 ([0x60cb34], no writer found): per side the outer edge and the
+// inner edge colours (ARGB) of a Gouraud quad.
+export const MIRROR_FRAME = { top: [0x05ffffff, 0x4c000000], right: [0x4c000000, 0x05ffffff],
+  bottom: [0x4c000000, 0x05ffffff], left: [0x05ffffff, 0x4c000000] };
+// Quads [VA 0x435a20]: pts = [outer0, outer1, inner1, inner0] for each side.
+export function mirrorFrameQuads(x, y, w, h, b) {
+  const oTL = [x - b, y - b], oTR = [x + w + b, y - b], oBR = [x + w + b, y + h + b], oBL = [x - b, y + h + b];
+  const iTL = [x, y], iTR = [x + w, y], iBR = [x + w, y + h], iBL = [x, y + h];
+  const q = (side, pts) => ({ side, pts, outer: MIRROR_FRAME[side][0], inner: MIRROR_FRAME[side][1] });
+  return [
+    q("top", [oTL, oTR, iTR, iTL]),
+    q("right", [oTR, oBR, iBR, iTR]),
+    q("bottom", [oBR, oBL, iBL, iBR]),
+    q("left", [oBL, oTL, iTL, iBL]),
+  ];
 }
 
 // Map zoom Z (half width of the map box in metres) [VA 0x41e9c0]: MAPSCALE 0..4 -> s = 0, 0, 33,
@@ -458,4 +705,16 @@ export const FALLBACK_CAR_COLOURS = [0xf2f2f2, 0xe8281e, 0xf5c518, 0x2f6fe0, 0x2
 export function carHudColour(colours, index) {
   const c = colours?.[index];
   return c === undefined || c === null ? FALLBACK_CAR_COLOURS[index % FALLBACK_CAR_COLOURS.length] : c & 0xffffff;
+}
+
+// Standings rows in rank order, each carrying its grid slot (0 = player, i + 1 = AI i), the index of
+// the car markers and `carColours`; the engine's JSON is already in rank order, so the position in
+// the array is NOT the slot. Rows without a `slot` (old engines) fall back to the array index.
+// `bySlot` false (default build): the slot is the array index (rank order), as before the
+// grid-slot fix, which is read from the decompile and not recorded.
+export function standingsRows(json, bySlot = true) {
+  let rows;
+  try { rows = JSON.parse(json); } catch { rows = []; }
+  rows.forEach((r, i) => { r.slot = bySlot ? r.slot ?? i : i; });
+  return rows.sort((a, b) => a.rank - b.rank);
 }
