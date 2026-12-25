@@ -18,8 +18,10 @@ pub const SHIPPED_MULTIPLIER: u32 = 1;
 /// `Rand_Seed` `0x4a4780` constants: multiplier and start state.
 pub const SEED_MULTIPLIER: u32 = 0x075b_cd15;
 pub const SEED_STATE: u32 = 0x3ade_68b1;
-/// `rand_seed` of the installed `fe.txt` (`RAND_SEED` `[0x657a34]`); the
-/// front end's writer of the option is not located (approximation A202).
+/// `rand_seed` of the installed `fe.txt` (`RAND_SEED` `[0x657a34]`, option key
+/// 37). The option is set only from `fe.txt` or a command-line override (the
+/// front end writes no key 37, and a replay restores the recorded race's
+/// value); we do not read `fe.txt` and use the installed value.
 pub const FE_RAND_SEED: u32 = 8165;
 
 /// One step on the raw globals: updates `state` and returns the full product
@@ -58,22 +60,33 @@ impl Default for OriginalLcg {
 }
 
 impl OriginalLcg {
-    /// `Rand_Seed` `0x4a4780`: multiplier 123456789, state `0x3ade68b1`, then
-    /// `seed % 500` steps (the last product stays in `[0x655a0c]`). The race
-    /// init `0x414eb0` calls it with `[0x657a34]`.
+    /// `Rand_Seed` `0x4a4780` on a fresh process (`[0x655a0c]` = 0, `.bss`).
+    /// The race init `0x414eb0` calls it with `[0x657a34]`.
     pub fn seeded(seed: u32) -> Self {
         let mut lcg = Self {
-            state_5d1028: SEED_STATE,
-            multiplier_5d102c: SEED_MULTIPLIER,
             product_655a0c: 0,
+            ..Self::default()
         };
-        for _ in 0..seed % 500 {
-            lcg.product_655a0c = step(&mut lcg.state_5d1028, lcg.multiplier_5d102c);
-        }
+        lcg.reseed(seed);
         lcg
     }
 
+    /// `Rand_Seed` `0x4a4780`: multiplier 123456789, state `0x3ade68b1`, then
+    /// `seed % 500` (unsigned) steps; the last product goes to `[0x655a0c]`,
+    /// which keeps its previous value when `seed % 500 == 0`. Its store of 0 to
+    /// `[0x655a10]` is not modelled (no reader in `nfs5.exe`). Verified
+    /// bit-exact in Unicorn (`tests/original_rand_seed.rs`).
+    pub fn reseed(&mut self, seed: u32) {
+        self.state_5d1028 = SEED_STATE;
+        self.multiplier_5d102c = SEED_MULTIPLIER;
+        for _ in 0..seed % 500 {
+            self.product_655a0c = step(&mut self.state_5d1028, self.multiplier_5d102c);
+        }
+    }
+
     /// The generator after the race init `0x414eb0` with the `fe.txt` seed.
+    /// Verified bit-exact against 0x414eb0 run in Unicorn from its entry
+    /// through `Rand_Seed` (`tests/original_race_init_seed.rs`).
     pub fn race_start() -> Self {
         Self::seeded(FE_RAND_SEED)
     }

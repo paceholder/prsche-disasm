@@ -516,9 +516,10 @@ impl OriginalVehicle {
     /// specs and body points, at rest in neutral, the scheduler at
     /// [`COUNTDOWN_SCHED_STEP`] with the start counter at [`START_DB0`], so
     /// the original gating holds the brake until the green light, and the
-    /// random generator reset to the baseline image state. The experimental
-    /// feature opts into A202's installed seed through `Rand_Seed` `0x4a4780`.
-    /// The pose is kept.
+    /// random generator seeded as the race init `0x414eb0` does:
+    /// `Rand_Seed` `0x4a4780` with the installed `fe.txt` `RAND_SEED` 8165
+    /// (recorded, `tests/original_race_init_seed.rs`; `fe.txt` itself is not
+    /// read, A202). The pose is kept.
     pub fn restart(&mut self) {
         let old = &self.car;
         let mut car = OriginalCar::new(old.specs.clone());
@@ -536,13 +537,10 @@ impl OriginalVehicle {
         update_world_points(&mut car);
         self.car = car;
         self.apply_setup();
-        // A202: the installed seed is not a recovered RAND_SEED option transport.
-        // Keep the previous consumer state until that input is available.
-        self.lcg = if cfg!(feature = "experimental-original-port") {
-            OriginalLcg::race_start()
-        } else {
-            OriginalLcg::default()
-        };
+        // Race init 0x414eb0: Rand_Seed([0x657a34]) at every race start,
+        // restarts included. Unseeded (multiplier 1) the misfire roll of
+        // 0x49e440 fires on every step after a hit and the engine stalls.
+        self.lcg = OriginalLcg::race_start();
         self.ground = GroundAdapter::default();
         self.locator = Default::default();
         self.owners = Default::default();
@@ -830,17 +828,13 @@ mod tests {
     }
 
     #[test]
-    fn restart_only_selects_the_installed_seed_with_the_experimental_feature() {
+    fn restart_seeds_the_generator_as_the_race_init() {
         let car = collision_car();
         let mut vehicle = OriginalVehicle::from_specs(car.specs, [0.9, 0.6, 2.1], [[0.0; 3]; 4]);
+        assert_eq!(vehicle.lcg, OriginalLcg::race_start());
         vehicle.lcg = OriginalLcg::seeded(12);
         vehicle.restart();
-        let expected = if cfg!(feature = "experimental-original-port") {
-            OriginalLcg::race_start()
-        } else {
-            OriginalLcg::default()
-        };
-        assert_eq!(vehicle.lcg, expected);
+        assert_eq!(vehicle.lcg, OriginalLcg::race_start());
     }
 
     #[test]
