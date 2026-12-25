@@ -278,23 +278,6 @@ pub fn ground_contact_tick(
     query: &mut impl GroundQuery,
     lcg: &mut OriginalLcg,
 ) -> Option<WheelGround> {
-    ground_contact_tick_with_tilt_contact(
-        car,
-        query,
-        lcg,
-        cfg!(feature = "experimental-original-port"),
-    )
-}
-
-/// Explicit comparison entry for the recorded tilted-contact composition.
-/// `tilt_contact` opts into A235's cached-normal binding; ordinary gameplay
-/// uses [`ground_contact_tick`] and the Cargo feature gate.
-pub fn ground_contact_tick_with_tilt_contact(
-    car: &mut OriginalCar,
-    query: &mut impl GroundQuery,
-    lcg: &mut OriginalLcg,
-    tilt_contact: bool,
-) -> Option<WheelGround> {
     if car.active_7f == 0 || car.ground_on_7c == 0 || car.frozen_7d != 0 {
         return None;
     }
@@ -346,22 +329,18 @@ pub fn ground_contact_tick_with_tilt_contact(
         }
     } else {
         // The tilted-car contact 0x496610 with the body polygon plane
-        // through the alternate-plane point +0x400 (`tilt.rs`). The normal
-        // is the body owner's (car+8, 0x474420); `+0x3e8` holds it since the
-        // last `Car_TrackLocate` polygon change (approximation A235).
-        if tilt_contact {
-            let s = (car.body_surface_2c & 0xf) as usize;
-            let k = if car.ground_up_3a0 > f32::from_bits(K_ATTITUDE) && car.flags_52c & 0x80 == 0 {
-                f32::from_bits(0x3dcc_cccd)
-            } else {
-                f32::from_bits(super::tilt::FRICTION[s])
-            };
-            let (n, p) = (car.alt_normal_3e8, car.alt_base_400);
-            super::tilt::body_point_contact(car, n, p, k);
-        } else if h < f32::from_bits(K_SNAP) {
-            // Preserve baseline A27 until the actual body-owner normal is bound.
-            soft_contact(car, h, rise, vy);
-        }
+        // through the alternate-plane point +0x400 (`tilt.rs`), recorded
+        // bit for bit on the Forest banks and the Auvergne border hills.
+        // The normal is the body owner's (car+8, 0x474420); `+0x3e8` holds
+        // it since the last `Car_TrackLocate` polygon change (A235).
+        let s = (car.body_surface_2c & 0xf) as usize;
+        let k = if car.ground_up_3a0 > f32::from_bits(K_ATTITUDE) && car.flags_52c & 0x80 == 0 {
+            f32::from_bits(0x3dcc_cccd)
+        } else {
+            f32::from_bits(super::tilt::FRICTION[s])
+        };
+        let (n, p) = (car.alt_normal_3e8, car.alt_base_400);
+        super::tilt::body_point_contact(car, n, p, k);
         if car.ground_up_3a0 < 0.0 {
             car.start_db0 = 0;
         }
@@ -487,13 +466,13 @@ mod tests {
         for _ in 0..4 {
             update_world_points(&mut c);
             let mut probe = c.clone();
-            ground_contact_tick_with_tilt_contact(&mut probe, &mut ground, &mut OriginalLcg::default(), true).unwrap();
+            ground_contact_tick(&mut probe, &mut ground, &mut OriginalLcg::default()).unwrap();
             c.position_330[1] -= probe.height_424 + 0.01;
         }
         update_world_points(&mut c);
         c.ground_41c = -0.5;
         let y0 = c.position_330[1];
-        ground_contact_tick_with_tilt_contact(&mut c, &mut ground, &mut OriginalLcg::default(), true).unwrap();
+        ground_contact_tick(&mut c, &mut ground, &mut OriginalLcg::default()).unwrap();
         assert!(c.ground_up_3a0 < 0.939, "tilted: {}", c.ground_up_3a0);
         assert!(c.height_424 < 0.001, "touching: {}", c.height_424);
         assert!(c.ground_vy_420 > 10.0, "ground rate {}", c.ground_vy_420);
@@ -528,6 +507,55 @@ mod tests {
                 assert_eq!(c.vel_ground_d58[2], 20.0);
             }
         }
+    }
+
+    /// Front wheels past the mesh edge (no polygon) read the alternate plane
+    /// `+0x3e8/+0x400`. `Car_TrackLocate` (0x499520, run from the field queue
+    /// with the support arena) keeps that plane on the road under the car, so
+    /// the ground tick sees no step: no vertical-speed jump. A stale plane
+    /// (the placement value, 140 m off) is what launched the car on the
+    /// coast track while the AI field passed no support arena.
+    fn edge_tick(base_y: f32) -> OriginalCar {
+        struct EdgeGround;
+        impl GroundQuery for EdgeGround {
+            fn wheel_ground(&mut self, wheel: usize, point: [f32; 3]) -> Option<GroundHit> {
+                (wheel >= 2).then(|| GroundHit::at(point, 0.0, [0.0, 1.0, 0.0], 1))
+            }
+        }
+        let mut c = car();
+        // Mass and extents of a real car (the zero specs give NaN in the contact).
+        c.specs.mass_40 = 1400.0 * 128.0;
+        c.half_extents_3a8 = [0.9, 0.6, 2.1];
+        c.position_330 = [0.0, 0.6, 0.0];
+        update_world_points(&mut c);
+        c.alt_normal_3e8 = [0.0, 1.0, 0.0];
+        c.alt_base_400 = [0.0, base_y, 0.0];
+        c.ground_41c = 0.0;
+        c.velocity_33c = [0.0, 0.0, 30.0];
+        let mut lcg = OriginalLcg::default();
+        ground_contact_tick(&mut c, &mut EdgeGround, &mut lcg).unwrap();
+        c
+    }
+
+    #[test]
+    fn followed_alternate_plane_does_not_launch_the_car() {
+        // Front wheels without a polygon with the plane on the road: the vertical speed stays within a few m/s.
+        let c = edge_tick(0.0);
+        assert!(c.velocity_33c[1].abs() < 5.0, "vy {}", c.velocity_33c[1]);
+        assert!(c.position_330[1] < 1.0, "{:?}", c.position_330);
+    }
+
+    #[test]
+    fn stale_alternate_plane_launches_the_car() {
+        // The same geometry with the placement-time plane 140 m off: the
+        // original ground tick (equal line by line) turns the step into a
+        // huge displacement. Documents why the support arena must reach
+        // `Car_TrackLocate`.
+        let c = edge_tick(140.0);
+        // The tilted-car contact pushes the car out of the stale plane
+        // (a 140 m teleport; on the track the next ticks turn the step
+        // into vy of 2000 m/s).
+        assert!(c.position_330[1] > 100.0, "{:?}", c.position_330);
     }
 
     #[test]

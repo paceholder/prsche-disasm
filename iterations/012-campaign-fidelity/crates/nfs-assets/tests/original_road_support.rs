@@ -63,6 +63,13 @@ static LAUNCH_DYN: Fixture = Fixture::new("car-launch-dyn.tsv");
 static BARRIER_RUNS: Fixture = Fixture::new("car-barrier-runs.tsv");
 static BARRIER_BODY: Fixture = Fixture::new("car-barrier-body.tsv");
 static BARRIER_DYN: Fixture = Fixture::new("car-barrier-dyn.tsv");
+static BANK_RUNS: Fixture = Fixture::new("car-bank-runs.tsv");
+static BANK_BODY: Fixture = Fixture::new("car-bank-body.tsv");
+static BANK_DYN: Fixture = Fixture::new("car-bank-dyn.tsv");
+static RESET_RUNS: Fixture = Fixture::new("car-reset-runs.tsv");
+static RESET_BODY: Fixture = Fixture::new("car-reset-body.tsv");
+static RESET_DYN: Fixture = Fixture::new("car-reset-dyn.tsv");
+static RESET_WATCH: Fixture = Fixture::new("car-reset-watch.tsv");
 
 fn game() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../local/game/GameData/Track")
@@ -318,7 +325,6 @@ struct Queue<'a> {
     track: &'a Track,
     locator: BodyLocator,
     owners: [OriginalSupportOwner; 4],
-    tilt_contact: bool,
 }
 
 impl StepQueue for Queue<'_> {
@@ -333,14 +339,13 @@ impl StepQueue for Queue<'_> {
         );
     }
     fn ground(&mut self, car: &mut OriginalCar, lcg: &mut OriginalLcg) {
-        nfs_assets::physics::original_vehicle::ground::ground_contact_tick_with_tilt_contact(
+        nfs_assets::physics::original_vehicle::ground::ground_contact_tick(
             car,
             &mut RoadGround {
                 surface: &self.track.surface,
                 owners: &mut self.owners,
             },
             lcg,
-            self.tilt_contact,
         );
     }
     /// Barrier runs: `Car_CollideTrackEdges` 0x495020 on a copy of the body
@@ -416,7 +421,7 @@ fn closed_loops_on_real_tracks_match_the_original() {
 fn border_hill_drives_match_the_original() {
     require_selected_recordings(&[&LAUNCH_RUNS, &LAUNCH_BODY, &LAUNCH_DYN, &fixture::CARS]);
     skip_without_local_fixtures!(LAUNCH_RUNS, LAUNCH_BODY, LAUNCH_DYN, fixture::CARS);
-    closed_loops_with(&LAUNCH_RUNS, &LAUNCH_BODY, &LAUNCH_DYN, false, true);
+    closed_loops_with(&LAUNCH_RUNS, &LAUNCH_BODY, &LAUNCH_DYN, false);
 }
 
 /// The border hill drives with the barrier pass `Car_CollideTrackEdges`
@@ -425,14 +430,351 @@ fn border_hill_drives_match_the_original() {
 fn border_hill_drives_with_the_barrier_match_the_original() {
     require_selected_recordings(&[&BARRIER_RUNS, &BARRIER_BODY, &BARRIER_DYN, &fixture::CARS]);
     skip_without_local_fixtures!(BARRIER_RUNS, BARRIER_BODY, BARRIER_DYN, fixture::CARS);
-    closed_loops_with(&BARRIER_RUNS, &BARRIER_BODY, &BARRIER_DYN, true, true);
+    closed_loops_with(&BARRIER_RUNS, &BARRIER_BODY, &BARRIER_DYN, true);
+}
+
+/// The Schwarzwald (`forest`) roadside banks at 100, 125 and 150 km/h
+/// (change original-wall-crash-response, `scripts/research/replay-bank-launch.py`):
+/// nodes 70 and 160, 993 C4 and 356 A, gas held, a 0.7 s steer pulse left
+/// or right off the road onto the bank, with the EDG barrier pass and the
+/// overhead query `0x473330` run unmodified (it never finds support over the
+/// car there). The original launches the car off the bank: at 125 km/h up to
+/// 13.1 m (993, node 70) and 13.4 m (356 A, node 160) above the contact
+/// plane, at 150 km/h up to 20.1 and 22.7 m, flipping at up to about one
+/// turn per second. The port runs every step bit for bit with the tilted
+/// contact `0x496610` (A235 binding) and the barrier response.
+#[test]
+fn forest_bank_drives_with_the_barrier_match_the_original() {
+    require_selected_recordings(&[&BANK_RUNS, &BANK_BODY, &BANK_DYN, &fixture::CARS]);
+    skip_without_local_fixtures!(BANK_RUNS, BANK_BODY, BANK_DYN, fixture::CARS);
+    closed_loops_skipping(&BANK_RUNS, &BANK_BODY, &BANK_DYN, true, &["loc_tree"]);
+}
+
+/// The forest bank drives replayed by the port with the default ground tick
+/// (the tilted contact `0x496610` is the default; the soft snap A27 that
+/// launched the car up to 46.5 m is retired from the tilted branch): the
+/// peak height `+0x424` and the peak vertical speed of every run equal the
+/// original's bit for bit (`NFS5_BANK_LOG=1` prints every 32 Hz step).
+#[test]
+fn forest_bank_default_ground_tick_peaks_match_the_original() {
+    skip_without_local_fixtures!(BANK_RUNS, BANK_BODY, BANK_DYN, fixture::CARS);
+    let runs = rows(&BANK_RUNS);
+    let dyn_rows = rows(&BANK_DYN);
+    let Some(tracks) = tracks_with(runs.iter().map(|r| r.s("track").to_string()), true) else {
+        eprintln!("skipped: no local/game");
+        return;
+    };
+    let log = std::env::var_os("NFS5_BANK_LOG").is_some();
+    for run in &runs {
+        let name = run.s("run");
+        let d: Vec<&Row> = dyn_rows.iter().filter(|r| r.s("run") == name).collect();
+        let orig_peak = d.iter().map(|r| r.f("height_424")).fold(f32::MIN, f32::max);
+        let orig_vy = d.iter().map(|r| r.f("vel_33c_1")).fold(f32::MIN, f32::max);
+        let (mut peak, mut max_vy) = (f32::MIN, f32::MIN);
+        let (mut car, mut lcg, locator) = initial(run);
+        let mut q = Queue {
+            track: &tracks[run.s("track")],
+            locator,
+            owners: Default::default(),
+        };
+        for n in 0..run.i("steps") as usize {
+            let even = car.globals.sched_step_606ac4 & 1 == 0;
+            let word = if even { d[n / 2].i("input_word") as u32 } else { 0 };
+            scheduler_step(&mut car, word, &mut lcg, &mut q);
+            if even {
+                peak = peak.max(car.height_424);
+                max_vy = max_vy.max(car.velocity_33c[1]);
+                if log {
+                    let r = d[n / 2];
+                    eprintln!(
+                        "{name} {}: h {:.2} vy {:.2} | original h {:.2} vy {:.2} branch {}",
+                        n / 2,
+                        car.height_424,
+                        car.velocity_33c[1],
+                        r.f("height_424"),
+                        r.f("vel_33c_1"),
+                        r.s("branch")
+                    );
+                }
+            }
+        }
+        eprintln!("{name}: peak +0x424 / max vy: original {orig_peak:.2} / {orig_vy:.2}, port {peak:.2} / {max_vy:.2}");
+        assert_eq!(peak.to_bits(), orig_peak.to_bits(), "{name}: peak height");
+        assert_eq!(max_vy.to_bits(), orig_vy.to_bits(), "{name}: peak vertical speed");
+    }
+}
+
+/// `Car_ResetWatch` 0x40f740 on the forest bank runs, 24 s each
+/// (`scripts/research/replay-reset-watch.py`, change
+/// original-wall-crash-response task 2.2): the watch runs after the barrier
+/// pass of every 32 Hz step, unmodified, and so does the reset it starts
+/// (`Car_ResetToTrack` 0x40f540 mode 0, `0x40f480`, `0x49e220`, `0x49b090`
+/// with its ground queries, `0x40f400`). The port's [`ResetWatch`] gives the
+/// same timers `+0x1100`/`+0xb4c` on every tick and resets on the same tick,
+/// and [`reset_to_track`] puts the car on the same node and pose; every step
+/// before and after the reset (pos, vel, ω, axes, ground, wheels, owners)
+/// matches bit for bit. `NFS5_RESET_LOG=1` prints the watch timeline.
+#[test]
+fn forest_bank_reset_watch_matches_the_original() {
+    use nfs_assets::physics::original_vehicle::locate::reset_to_track;
+    use nfs_assets::race::reset::{dot_532910, ResetMode, ResetWatch, WatchInputs};
+    require_selected_recordings(&[
+        &RESET_RUNS,
+        &RESET_BODY,
+        &RESET_DYN,
+        &RESET_WATCH,
+        &fixture::CARS,
+    ]);
+    skip_without_local_fixtures!(
+        RESET_RUNS,
+        RESET_BODY,
+        RESET_DYN,
+        RESET_WATCH,
+        fixture::CARS
+    );
+    let runs = rows(&RESET_RUNS);
+    let body = rows(&RESET_BODY);
+    let dyn_rows = rows(&RESET_DYN);
+    let watch_rows = rows(&RESET_WATCH);
+    let Some(tracks) = tracks_with(runs.iter().map(|r| r.s("track").to_string()), true) else {
+        assert!(
+            std::env::var_os("NFS_LOCAL_FIXTURES").is_none(),
+            "recording acceptance requires game assets at {}",
+            game().display()
+        );
+        eprintln!("skipped: no local/game");
+        return;
+    };
+    let log = std::env::var_os("NFS5_RESET_LOG").is_some();
+    let mut resets = 0;
+    for run in &runs {
+        let name = run.s("run");
+        let track = &tracks[run.s("track")];
+        let (tree, _) = track.arena();
+        let b: Vec<&Row> = body.iter().filter(|r| r.s("run") == name).collect();
+        let d: Vec<&Row> = dyn_rows.iter().filter(|r| r.s("run") == name).collect();
+        let w: Vec<&Row> = watch_rows.iter().filter(|r| r.s("run") == name).collect();
+        let (mut car, mut lcg, locator) = initial(run);
+        let mut q = Queue {
+            track,
+            locator,
+            owners: Default::default(),
+        };
+        let mut watch = ResetWatch::default();
+        let steps = run.i("steps") as usize;
+        assert_eq!(b.len(), steps, "{name}");
+        let mut reset_ticks = vec![];
+        for n in 0..steps {
+            let even = car.globals.sched_step_606ac4 & 1 == 0;
+            let word = if even {
+                d[n / 2].i("input_word") as u32
+            } else {
+                0
+            };
+            struct Watched<'a, 'b> {
+                q: &'a mut Queue<'b>,
+                watch: &'a mut ResetWatch,
+                dyn_row: Option<&'a Row<'a>>,
+                watch_row: Option<&'a Row<'a>>,
+                tree: &'a SupportTree,
+                what: String,
+                reset: Option<i32>,
+                log: bool,
+            }
+            impl StepQueue for Watched<'_, '_> {
+                fn track_locate(&mut self, car: &mut OriginalCar) {
+                    self.q.track_locate(car);
+                }
+                fn ground(&mut self, car: &mut OriginalCar, lcg: &mut OriginalLcg) {
+                    self.q.ground(car, lcg);
+                }
+                fn collide(&mut self, car: &mut OriginalCar, lcg: &mut OriginalLcg) {
+                    self.q.collide(car, lcg);
+                    let (r, wr, what) =
+                        (self.dyn_row.unwrap(), self.watch_row.unwrap(), &self.what);
+                    // The 32 Hz rows are taken after the barrier pass, before the watch.
+                    check(what, dyn_values(car), r);
+                    check(what, ground_values(car, false), r);
+                    let mut loc = locate_values(car, &self.q.locator, &self.q.owners, self.tree);
+                    loc.retain(|(k, _)| k != "loc_tree");
+                    check(what, loc, r);
+                    assert_eq!(lcg.state_5d1028 as i64, r.i("rand_state"), "{what}");
+                    // `Car_ResetWatch` 0x40f740 (prio 0x32).
+                    let inputs = WatchInputs {
+                        request: wr.i("event_d8b") == 5 || wr.i("event_d89") != 0,
+                        sched_step: car.globals.sched_step_606ac4,
+                        out_b50: car.field_b50 != 0,
+                        speed_35c: car.speed_35c,
+                        node_up_dot: dot_532910(car.track.node_up_3c4, car.axes_364[1]),
+                        ground_up_3a0: car.ground_up_3a0,
+                        controls_db0: car.start_db0 != 0,
+                        surface_464: car.surface_464,
+                        angular_388: car.angular_388,
+                        wheels_off_418: car.wheels_off_418,
+                        height_424: car.height_424,
+                        locator_12: self.q.locator.missing_12(),
+                    };
+                    for (k, got) in [
+                        ("speed_35c", inputs.speed_35c),
+                        ("up_3a0", inputs.ground_up_3a0),
+                        ("height_424", inputs.height_424),
+                        ("ang_388_0", inputs.angular_388[0]),
+                        ("ang_388_2", inputs.angular_388[2]),
+                    ] {
+                        assert_eq!(got.to_bits(), wr.f(k).to_bits(), "{what}: watch input {k}");
+                    }
+                    for k in 0..3 {
+                        assert_eq!(
+                            car.track.node_up_3c4[k].to_bits(),
+                            wr.f(&format!("node_up_3c4_{k}")).to_bits(),
+                            "{what}"
+                        );
+                        assert_eq!(
+                            car.axes_364[1][k].to_bits(),
+                            wr.f(&format!("car_up_370_{k}")).to_bits(),
+                            "{what}"
+                        );
+                    }
+                    assert_eq!(car.start_db0 as i64, wr.i("start_db0"), "{what}: +0xdb0");
+                    assert_eq!(
+                        car.surface_464 as i64,
+                        wr.i("surface_464"),
+                        "{what}: +0x464"
+                    );
+                    assert_eq!(
+                        car.wheels_off_418 as i64,
+                        wr.i("flags_418"),
+                        "{what}: +0x418"
+                    );
+                    assert_eq!(inputs.locator_12, wr.i("loc_b12") != 0, "{what}: car+0x12");
+                    // `+0x1100` lives in the car (a hard hit of `Car_ApplyImpact` arms it).
+                    assert_eq!(
+                        car.timer_1100 as i64,
+                        wr.i("in_timer_1100"),
+                        "{what}: +0x1100 in"
+                    );
+                    self.watch.timer_1100 = car.timer_1100;
+                    let fired = self.watch.tick(&inputs);
+                    car.timer_1100 = self.watch.timer_1100;
+                    if self.log
+                        && (wr.i("out_timer_1100") != wr.i("in_timer_1100")
+                            || wr.i("reset_mode") >= 0)
+                    {
+                        eprintln!(
+                            "{what}: +0x1100 {} -> {} (port {}), 0x40f540 mode {} moved {} node {}; dot {:.3} 3a0 {:.3} db0 {} 464 {}",
+                            wr.s("in_timer_1100"), wr.s("out_timer_1100"), self.watch.timer_1100,
+                            wr.s("reset_mode"), wr.s("moved"), wr.s("place_node"),
+                            inputs.node_up_dot, inputs.ground_up_3a0, wr.s("start_db0"), wr.s("surface_464"),
+                        );
+                    }
+                    assert_eq!(fired.is_some(), wr.i("moved") != 0, "{what}: reset");
+                    if let Some(mode) = fired {
+                        assert_eq!(mode, ResetMode::Conditional);
+                        assert_eq!(wr.i("reset_mode"), 0, "{what}");
+                        let me = car.position_330;
+                        let node = reset_to_track(
+                            car,
+                            &mut self.q.locator,
+                            &mut self.q.owners,
+                            &self.q.track.nodes,
+                            &self.q.track.surface,
+                            lcg,
+                            false,
+                            false,
+                            &[],
+                            &[me],
+                        );
+                        assert_eq!(node as i64, wr.i("place_node"), "{what}: reset node");
+                        self.reset = Some(node);
+                    }
+                    assert_eq!(
+                        self.watch.timer_1100 as i64,
+                        wr.i("out_timer_1100"),
+                        "{what}: +0x1100"
+                    );
+                    assert_eq!(
+                        self.watch.cooldown_b4c as i64,
+                        wr.i("out_cooldown_b4c"),
+                        "{what}: +0xb4c"
+                    );
+                    let pos: Vec<f32> = (0..3).map(|k| wr.f(&format!("out_pos_330_{k}"))).collect();
+                    assert_eq!(
+                        car.position_330.map(f32::to_bits).to_vec(),
+                        pos.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                        "{what}: pose after the watch {:?} original {pos:?}",
+                        car.position_330
+                    );
+                    let axes: Vec<f32> =
+                        (0..9).map(|k| wr.f(&format!("out_axes_364_{k}"))).collect();
+                    assert_eq!(
+                        car.axes_364
+                            .concat()
+                            .iter()
+                            .map(|v| v.to_bits())
+                            .collect::<Vec<_>>(),
+                        axes.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                        "{what}: axes after the watch {:?} original {axes:?}",
+                        car.axes_364
+                    );
+                    assert_eq!(
+                        car.start_db0 as i64,
+                        wr.i("out_start_db0"),
+                        "{what}: +0xdb0 after the watch"
+                    );
+                    assert_eq!(
+                        self.q.locator.track.node_00 as i64,
+                        wr.i("out_node_08"),
+                        "{what}: car+8 after the watch"
+                    );
+                }
+            }
+            let mut wq = Watched {
+                q: &mut q,
+                watch: &mut watch,
+                dyn_row: even.then(|| d[n / 2]),
+                watch_row: even.then(|| w[n / 2]),
+                tree,
+                what: format!("{name} 32 Hz step {}", n / 2),
+                reset: None,
+                log,
+            };
+            scheduler_step(&mut car, word, &mut lcg, &mut wq);
+            if let Some(node) = wq.reset {
+                reset_ticks.push((n / 2, node));
+            }
+            for (k, v) in body_values(&car) {
+                assert_eq!(
+                    b[n].f(&k).to_bits(),
+                    v.to_bits(),
+                    "{name} step {n}: {k} = {v:?}, original {}",
+                    b[n].s(&k)
+                );
+            }
+        }
+        resets += reset_ticks.len();
+        eprintln!("{name}: {steps} steps matched, resets (32 Hz tick, node) {reset_ticks:?}");
+    }
+    assert!(resets > 0, "the recording has resets");
 }
 
 fn closed_loops(runs: &str, body: &str, dyn_rows: &str) {
-    closed_loops_with(runs, body, dyn_rows, false, false)
+    closed_loops_with(runs, body, dyn_rows, false)
 }
 
-fn closed_loops_with(runs: &str, body: &str, dyn_rows: &str, edges: bool, tilt_contact: bool) {
+fn closed_loops_with(runs: &str, body: &str, dyn_rows: &str, edges: bool) {
+    closed_loops_skipping(runs, body, dyn_rows, edges, &[])
+}
+
+/// `skip`: locator columns not compared (the bank recorder runs the overhead
+/// query `0x473330`, which refreshes the body owner's tree-node cache car+0x34
+/// that the port, A28, leaves alone; a cache, never a selection).
+fn closed_loops_skipping(
+    runs: &str,
+    body: &str,
+    dyn_rows: &str,
+    edges: bool,
+    skip: &[&str],
+) {
     let runs = rows(runs);
     assert!(!runs.is_empty(), "required run recording contains no runs");
     let body = rows(body);
@@ -457,7 +799,6 @@ fn closed_loops_with(runs: &str, body: &str, dyn_rows: &str, edges: bool, tilt_c
             track,
             locator,
             owners: Default::default(),
-            tilt_contact,
         };
         let steps = run.i("steps") as usize;
         assert_eq!(b.len(), steps, "{name}");
@@ -494,7 +835,13 @@ fn closed_loops_with(runs: &str, body: &str, dyn_rows: &str, edges: bool, tilt_c
                 let what = format!("{name} 32 Hz step {}", n / 2);
                 check(&what, dyn_values(&after), r);
                 check(&what, ground_values(&after, false), r);
-                check(&what, locate_values(&after, &q.locator, &q.owners, tree), r);
+                let mut loc = locate_values(&after, &q.locator, &q.owners, tree);
+                loc.retain(|(k, _)| !skip.contains(&k.as_str()));
+                check(&what, loc, r);
+                if let Some(roof) = r.0.get("roof_473330") {
+                    // The port takes the overhead query as none (A28).
+                    assert_eq!(*roof, "0", "{what}: 0x473330 found support over the car");
+                }
                 assert_eq!(l.state_5d1028 as i64, r.i("rand_state"), "{what}");
                 (q.locator, q.owners) = saved;
             }
@@ -575,7 +922,7 @@ fn autobahn_ramp_bumps_follow_the_support_polygons() {
 
 /// Reset on the node graph (`Car_ResetNodeFree` 0x40f480, `Car_PlaceOnNode`
 /// 0x49b090, ported from pseudo-C): from a node, the car ends at a node
-/// centre with support under it, surface 1 and the node's frame.
+/// centre with support under it, surface 1 and the body polygon's frame.
 #[test]
 fn reset_places_the_car_on_a_supported_node() {
     require_selected_recordings(&[&fixture::CARS]);
@@ -592,7 +939,17 @@ fn reset_places_the_car_on_a_supported_node() {
         let mut loc = BodyLocator::at_node(start);
         let support = track.surface.original_arena();
         let node = reset_node(&mut loc, &track.nodes, support, &[start as i16 + 1], false);
-        place_on_node(&mut car, &mut loc, &track.nodes, support, node, false, &[]);
+        let mut owners = Default::default();
+        place_on_node(
+            &mut car,
+            &mut loc,
+            &mut owners,
+            &track.nodes,
+            support,
+            node,
+            false,
+            &[],
+        );
         let n = &track.nodes.nodes[node as usize];
         assert_eq!(car.position_330, n.pos_04, "start {start}");
         assert!(
@@ -600,10 +957,9 @@ fn reset_places_the_car_on_a_supported_node() {
             "start {start}: on asphalt"
         );
         assert_eq!(car.axes_364[2], car.track.node_fwd_3d0);
-        assert_eq!(
-            car.track.node_up_3c4,
-            track.nodes.nodes[loc.track.node_00 as usize].up_10
-        );
+        // The frame's up is the body polygon's normal (`0x474420` on car+8), as the
+        // alternate plane's (recorded: `forest_bank_reset_watch_matches_the_original`).
+        assert_eq!(car.track.node_up_3c4, car.alt_normal_3e8, "start {start}");
         assert_ne!(
             car.alt_base_400, [0.0; 3],
             "alternate plane from the body polygon"
