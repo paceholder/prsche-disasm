@@ -118,8 +118,9 @@ pub trait FieldQueue {
         Vec::new()
     }
     fn store_smack_cars(&mut self, _cars: &[PairCar]) {}
-    /// `Camera_UpdateAll` (prio 100) after the integrations.
-    fn camera(&mut self, _player: &OriginalCar) {}
+    /// `Camera_UpdateAll` (prio 100) after the integrations; `node` is the player's locator
+    /// node (`car+8`).
+    fn camera(&mut self, _player: &OriginalCar, _node: i16) {}
     /// The race bookkeeping (`race::finish`): progress at prio 0x19 on even steps, the end
     /// check after the queue on odd steps. `None`: not run.
     fn race_table(&mut self) -> Option<&mut crate::race::finish::RaceTable> {
@@ -427,7 +428,7 @@ impl OriginalAiField {
                 integrate_orientation(&mut c.vehicle.car);
             }
         }
-        queue.camera(&player.car);
+        queue.camera(&player.car, player.locator.track.node_00);
         if step & 1 == 1 {
             if let Some(t) = queue.race_table() {
                 // The speech queue state is not modelled: taken as idle (approximation A290).

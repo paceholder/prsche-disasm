@@ -83,7 +83,29 @@ struct OriginalSupportSurface {
     colours: Vec<Vec<u16>>,
     identities: Vec<RoadTriangleIdentity>,
     tree: SupportTree,
+    /// EDG objects first, then the track objects' specials (`special_base..`).
     objects: Vec<SceneObject>,
+    special_base: usize,
+}
+
+/// The track-object query `0x473870` on the retained scene tree of a track whose
+/// special objects were inserted ([`RoadSurface::from_original_scene_support_with_specials`]).
+/// Cheap to clone (shares the scene arena).
+#[derive(Debug, Clone)]
+pub struct TrackObjectQuery(Arc<OriginalSupportSurface>);
+
+impl TrackObjectQuery {
+    /// Track-object indices (the `specials` order given to the surface) near `pos`
+    /// (original world axes), in the original's order with its duplicates.
+    pub fn near(&self, pos: [f32; 3], r: f32) -> Vec<usize> {
+        let source = &self.0;
+        source
+            .tree
+            .track_objects(&source.objects, pos, r)
+            .into_iter()
+            .map(|index| index - source.special_base)
+            .collect()
+    }
 }
 
 /// Original type-1 support backend for tracks, or an explicit bounded triangle
@@ -114,7 +136,26 @@ impl RoadSurface {
         article_names: &[String],
         objects: Vec<SceneObject>,
     ) -> Result<Self, String> {
+        Self::from_original_scene_support_with_specials(load, article_names, objects, vec![])
+    }
+
+    /// With the cylinder/box special objects of the track: `specials` are
+    /// `(article index, SceneObject::Special)` in track-object order. 0x4750b0 pushes an
+    /// article's polygons or its special object into one vector in article order, inserted
+    /// at 0x4883bc; the EDG objects follow (0x4883f5). Without specials this is the
+    /// polygon-then-EDG build above.
+    pub fn from_original_scene_support_with_specials(
+        load: SupportLoad,
+        article_names: &[String],
+        mut objects: Vec<SceneObject>,
+        specials: Vec<(usize, SceneObject)>,
+    ) -> Result<Self, String> {
         let mut surface = Self::default();
+        let polygon_articles: Vec<usize> = load.polygons.iter().map(|p| p.article_index).collect();
+        let special_base = objects.len();
+        let edge_count = objects.len();
+        let special_articles: Vec<usize> = specials.iter().map(|(article, _)| *article).collect();
+        objects.extend(specials.into_iter().map(|(_, object)| object));
         let mut polygons = Vec::with_capacity(load.polygons.len());
         let mut colours = Vec::with_capacity(load.polygons.len());
         let mut identities = Vec::with_capacity(load.polygons.len());
@@ -150,10 +191,21 @@ impl RoadSurface {
             polygons.push(assembled.polygon);
         }
         let mut tree = SupportTree::original_scene();
-        for index in 0..polygons.len() {
-            tree.insert_scene(&polygons, &objects, SceneRef::Polygon(index))?;
+        // Article order: polygons and specials merged by article index (an article is
+        // either polygons or one special object), stable within each list.
+        let (mut p, mut o) = (0, 0);
+        while p < polygons.len() || o < special_articles.len() {
+            if o < special_articles.len()
+                && (p == polygons.len() || special_articles[o] < polygon_articles[p])
+            {
+                tree.insert_scene(&polygons, &objects, SceneRef::Object(special_base + o))?;
+                o += 1;
+            } else {
+                tree.insert_scene(&polygons, &objects, SceneRef::Polygon(p))?;
+                p += 1;
+            }
         }
-        for index in 0..objects.len() {
+        for index in 0..edge_count {
             tree.insert_scene(&polygons, &objects, SceneRef::Object(index))?;
         }
         surface.report.accepted = polygons.len();
@@ -164,6 +216,7 @@ impl RoadSurface {
             identities,
             tree,
             objects,
+            special_base,
         }));
         Ok(surface)
     }
@@ -172,8 +225,30 @@ impl RoadSurface {
         self.original.is_some()
     }
 
+    /// The camera world of the original support tree: the ceiling clamp of
+    /// `Camera_ClampUnderCeiling` 0x461370 (original world axes). `None` without the
+    /// original backend.
+    pub fn camera_ceiling_world(&self) -> Option<crate::camera::SupportCeilingWorld<'_>> {
+        self.original
+            .as_ref()
+            .map(|source| crate::camera::SupportCeilingWorld {
+                tree: &source.tree,
+                polygons: &source.polygons,
+            })
+    }
+
+    /// The EDG objects of the original scene (the specials are not counted).
     pub fn original_scene_object_count(&self) -> Option<usize> {
-        self.original.as_ref().map(|source| source.objects.len())
+        self.original.as_ref().map(|source| source.special_base)
+    }
+
+    /// The track-object query on the retained tree, when the track's special objects
+    /// were inserted into it (`None` otherwise: the caller keeps its own lookup).
+    pub fn track_object_query(&self) -> Option<TrackObjectQuery> {
+        self.original
+            .as_ref()
+            .filter(|source| source.objects.len() > source.special_base)
+            .map(|source| TrackObjectQuery(source.clone()))
     }
 
     /// Expose the restored original edge query in scene coordinates. Callers

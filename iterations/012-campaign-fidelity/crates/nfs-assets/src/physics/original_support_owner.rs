@@ -61,7 +61,7 @@ pub struct OriginalSupportOwner {
 }
 
 /// Polygon vtable +0x14 (quad `0x485b50`, triangle `0x485f90`).
-fn normal(polygon: &SupportPolygon) -> [f32; 3] {
+pub(crate) fn normal(polygon: &SupportPolygon) -> [f32; 3] {
     let subtract =
         |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|i| (a[i] as f64 - b[i] as f64) as f32);
     let (a, b): ([f32; 3], [f32; 3]) = match &polygon.vertices {

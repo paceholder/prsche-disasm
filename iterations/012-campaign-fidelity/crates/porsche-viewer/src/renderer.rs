@@ -599,9 +599,24 @@ struct BoxOverlay {
 }
 
 const BOX_OVERLAY_MAX_CARS: usize = 16;
-/// Start camera: index 2 of the original cycle list = TailCam0. The original starts in
-/// `list[cycle index]` after the intro; the index the front end passes is not read (A12).
-const START_CYCLE_INDEX: i16 = 2;
+/// Start camera: `Camera_RaceInit 0x4640b0` resets the cycle index to 0 on every race init, and
+/// the intro hands over to `list[0]` (`0x462f30`): with the Options → Kameras defaults that is
+/// BumperCam.
+const START_CYCLE_INDEX: i16 = nfs_assets::camera::RACE_INIT_CYCLE_INDEX;
+/// `Camera_ClampUnderCeiling` 0x461370 on the track's support tree (recorded bit-exact on
+/// Coastal, Forest and Alps, `tests/original_camera_ceiling.rs`): on by default.
+const CAMERA_CEILING_CLAMP: bool = true;
+/// The TailCam/HeliCam slope term from the track's node graph (`TrackNodes_Step` 0x4817d0 from
+/// the car's locator node; travel direction taken as forward, `car+0xd30` is not modelled). Not
+/// recorded on a real graph: experimental (A12).
+const CAMERA_NODE_SLOPE: bool = cfg!(feature = "experimental-original-port");
+/// The player camera's world on the current track (ceiling clamp, node slope).
+pub(crate) fn camera_world<'a>(
+    surface: Option<&'a nfs_assets::RoadSurface>,
+    nodes: Option<&'a nfs_assets::race::original_ai::track::TrackNodes>,
+) -> nfs_assets::camera::TrackCameraWorld<'a> {
+    nfs_assets::camera::TrackCameraWorld::new(surface, nodes, CAMERA_CEILING_CLAMP, CAMERA_NODE_SLOPE)
+}
 /// `[0x62893c]`: index of the last race-intro animation, static for the program's life.
 static INTRO_CAMERA_INDEX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// `CamAnimList_NewPlayer 0x471a50(0)`: advances the program-wide index (it outlives the
@@ -2303,10 +2318,16 @@ impl Renderer {
             smash_definitions[s.object_index] = Some(s.definition.clone());
         }
         let track_world = (!scene.track_objects.is_empty()).then(|| {
-            nfs_assets::physics::original_track_pass::TrackObjectWorld::with_definitions(
+            let world = nfs_assets::physics::original_track_pass::TrackObjectWorld::with_definitions(
                 scene.track_objects.clone(),
                 smash_definitions,
-            )
+            );
+            // The loader inserts the specials into the scene tree only with
+            // `experimental-original-port`; otherwise the world keeps its grid (A171).
+            match scene.road_surface.as_ref().and_then(|s| s.track_object_query()) {
+                Some(tree) => world.with_scene_tree(tree),
+                None => world,
+            }
         });
         Ok(Self {
             track_world,
@@ -5540,7 +5561,7 @@ impl Renderer {
         if self.reset_original_on_nodes() {
             if let Some(view) = self.camera_car() {
                 self.player_camera
-                    .snap_to_car(&view, &mut nfs_assets::camera::FlatWorld);
+                    .snap_to_car(&view, &mut camera_world(self.road_surface.as_ref(), self.original_ai_track.as_ref().map(|t| &t.nodes)));
             }
             self.car_resets += 1;
             return true;
@@ -5595,7 +5616,7 @@ impl Renderer {
         // `0x4618b0(0)`: the player camera snaps to the car.
         if let Some(view) = self.camera_car() {
             self.player_camera
-                .snap_to_car(&view, &mut nfs_assets::camera::FlatWorld);
+                .snap_to_car(&view, &mut camera_world(self.road_surface.as_ref(), self.original_ai_track.as_ref().map(|t| &t.nodes)));
         }
         self.car_resets += 1;
         true
@@ -5969,10 +5990,12 @@ impl Renderer {
     fn camera_car(&self) -> Option<nfs_assets::camera::CarView> {
         use nfs_assets::physics::original_adapter::camera_car_from_sim;
         if let (true, Some(v)) = (self.original_active(), &self.original_vehicle) {
-            return Some(nfs_assets::physics::original_vehicle::driver::camera_car(
+            let mut view = nfs_assets::physics::original_vehicle::driver::camera_car(
                 &v.car,
                 v.half_extents,
-            ));
+            );
+            view.node_08 = v.locator.track.node_00;
+            return Some(view);
         }
         let (true, Some(sim)) = (self.sim_mode, self.sim_car.as_ref()) else {
             return None;
@@ -6005,7 +6028,7 @@ impl Renderer {
             self.player_camera.advance_sampled(
                 dt,
                 |f| nfs_assets::render_interp::blend_car_view(&prev, &car, f),
-                &mut nfs_assets::camera::FlatWorld,
+                &mut camera_world(self.road_surface.as_ref(), self.original_ai_track.as_ref().map(|t| &t.nodes)),
                 |c, car| steps.push(c.peek_view(car.pos_330)),
             );
             let current = self.player_camera.peek_view(car.pos_330);
@@ -6080,6 +6103,26 @@ impl Renderer {
         }
     }
 
+    /// Held camera keys of this frame (B = `I_LOOKBEHIND`, `fe.txt`): the look flags
+    /// `Race_MainLoop` 0x4152e0 reads as levels each poll (`camera::input`, verified). The
+    /// cameras use them as recorded: TailCam/HeliCam jump to the mirrored front point and
+    /// look back at the car, the cockpit cams turn the look angle to 180° (`re/camera.md`).
+    /// Read once per frame like the drive keys (A200). The chase/heli eye flips within one
+    /// 64 Hz step both ways (recorded), so there a change restarts the render blend and the
+    /// flip is not interpolated through the car (A296); the cockpit turn is animated by the
+    /// original (a quarter of the rest per step) and stays blended. Not called while paused:
+    /// the original keeps the flags in the pause menu.
+    pub fn set_camera_keys(&mut self, keys: nfs_assets::camera::CameraKeys) {
+        let look = nfs_assets::camera::look_keys(keys.interface_word());
+        if self.player_camera.keys != look {
+            self.player_camera.keys = look;
+            if !self.player_camera.is_in_car() {
+                self.drawn_states = None;
+                self.proto_view = None;
+            }
+        }
+    }
+
     /// C key: in 6 DOF driving the original cycle (`Camera_Cycle` over the Options →
     /// Kameras defaults BumperCam, BumperCam2, TailCam0, TailCam1, with the settle period), otherwise the arcade views. Leaves the
     /// free camera. Returns the new camera name.
@@ -6087,7 +6130,7 @@ impl Renderer {
         if let Some(car) = self.camera_car() {
             self.free_camera = false;
             self.player_camera
-                .cycle(&car, &mut nfs_assets::camera::FlatWorld);
+                .cycle(&car, &mut camera_world(self.road_surface.as_ref(), self.original_ai_track.as_ref().map(|t| &t.nodes)));
             self.drawn_states = None;
             self.proto_view = None;
             if self.camera.mode == CameraMode::Drive {
@@ -7209,10 +7252,9 @@ impl Renderer {
                 }
             }
             fn camera(&mut self, car: &OriginalCar) {
-                self.camera.step(
-                    &camera_car(car, self.half),
-                    &mut nfs_assets::camera::FlatWorld,
-                );
+                let mut view = camera_car(car, self.half);
+                view.node_08 = self.locator.track.node_00;
+                self.camera.step(&view, &mut camera_world(self.surface, self.nodes));
             }
         }
 
@@ -7235,11 +7277,9 @@ impl Renderer {
             race: self.race_table.as_mut(),
         };
         // Starts the camera (end of the race intro) on the first call; no steps.
-        queue.camera.advance(
-            0.0,
-            &camera_car(car, *half_extents),
-            &mut nfs_assets::camera::FlatWorld,
-        );
+        let mut view = camera_car(car, *half_extents);
+        view.node_08 = queue.locator.track.node_00;
+        queue.camera.advance(0.0, &view, &mut camera_world(queue.surface, queue.nodes));
         let sample = |car: &OriginalCar, camera: &nfs_assets::camera::PlayerCamera| {
             (car_pose(car), camera.peek_view(car.position_330))
         };
@@ -7708,9 +7748,10 @@ impl Renderer {
             .partition(|&i| car_materials[car_meshes[i].material].wheel_pass == WheelPass::Shadow);
         // Race meshes map raw CRP (x, y, z) to body (-x, y, z), see CAR_SCALE above.
         let intro = self.player_camera.intro_handle();
+        // A new car is a new race init: the cycle starts again at list[0] (0x4640b0).
         self.player_camera = nfs_assets::camera::PlayerCamera::new(
             scene.car_driver_camera.unwrap_or_default(),
-            self.player_camera.cycle_index,
+            START_CYCLE_INDEX,
         );
         self.player_camera.set_intro(intro);
         self.car_body_points = scene
@@ -9261,7 +9302,8 @@ mod original_camera_tests {
         let half = [0.9, 0.65, 2.1];
         for yaw in [0.0_f32, 1.1, -2.5] {
             let sim = sim(yaw);
-            let mut player = PlayerCamera::new(DriverCamera::DEFAULT, START_CYCLE_INDEX);
+            // Index 2 of the cycle list = TailCam0 (a race starts at index 0, BumperCam).
+            let mut player = PlayerCamera::new(DriverCamera::DEFAULT, 2);
             let car = camera_car_from_sim(&sim, Vec3::ZERO, half);
             for _ in 0..200 {
                 player.advance(1.0 / 60.0, &car, &mut FlatWorld);

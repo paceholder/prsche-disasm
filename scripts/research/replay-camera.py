@@ -35,6 +35,20 @@ spanning world z in [ceil_z0, ceil_z1]; q = f32(car.y + dy); if pos.z is in the
 span and q > ceil_y - 1 then dy = f32(max(ceil_y - car.y - 1, 1)) and it returns
 1, else 0 and dy is unchanged. Cases without a ceiling never change dy.
 
+Ceiling mode (--ceiling): Camera_ClampUnderCeiling 0x461370 itself, cdecl
+(player, origin*, dy*) -> AL, on real track support: the support polygons and
+the retained tree of replay-road-support.py (original constructors and tree
+insertion, polygon-only tree, [0x628960]+0x24), so 0x473420 / 0x484630 and the
+polygon callbacks run unmodified. Record 0 holds the car pointer, the car
+position is at +0x330. Cases: points under pure-ceiling polygons
+(flags & 0x8000, no surface nibble) that lie over a road polygon 2.5-7 m below,
+on Coastal (tunnel), Forest and Alps, with the origin at the car or at an eye
+nearby and dy from the camera rows or random; plus random points around them.
+Output camera-ceiling.tsv (f32 bit patterns): inputs, AL and dy after.
+
+    python3 scripts/research/replay-camera.py --ceiling --game-dir local/game \
+        --polygons local/derived/support --out-dir local/fixtures
+
 Track nodes: a synthetic track object at [0x628bc0] with one section
 {first 0, last N-1} and N nodes (stride 0x50, y at +8), so TrackNodes_Step is
 node + delta inside the section. The node indices TrackNodes_Step returns are
@@ -42,6 +56,7 @@ read back from EAX after each call and recorded (n1, n2) with their heights.
 """
 import argparse
 import math
+import random
 from pathlib import Path
 import struct
 import sys
@@ -401,12 +416,123 @@ def record_all(module, data, game_dir):
     return tail, bumper
 
 
+CEILING_TRACKS = ('coastal', 'forest', 'alps')
+
+
+def _road_support():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        'rsupport', Path(__file__).resolve().parent / 'replay-road-support.py')
+    rs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rs)
+    return rs
+
+
+def _inside(pts, x, z):
+    side = None
+    for k in range(len(pts)):
+        a, b = pts[k], pts[(k + 1) % len(pts)]
+        c = (a[0] - b[0]) * (z - b[2]) - (x - b[0]) * (a[2] - b[2])
+        if c == 0:
+            continue
+        if side is None:
+            side = c > 0
+        elif side != (c > 0):
+            return False
+    return True
+
+
+def ceiling_places(polygons):
+    """(ceiling index, road y) for pure-ceiling polygons over a road polygon 2.5-7 m below."""
+    roads = []
+    for pts, flags, *_ in polygons:
+        if flags & 0xf:
+            xs, zs = [p[0] for p in pts], [p[2] for p in pts]
+            roads.append((pts, min(xs), max(xs), min(zs), max(zs)))
+    out = []
+    for i, (pts, flags, *_) in enumerate(polygons):
+        if not (flags & 0x8000 and flags & 0xf == 0):
+            continue
+        cx = sum(p[0] for p in pts) / len(pts)
+        cy = sum(p[1] for p in pts) / len(pts)
+        cz = sum(p[2] for p in pts) / len(pts)
+        for rp, x0, x1, z0, z1 in roads:
+            if x0 <= cx <= x1 and z0 <= cz <= z1 and _inside(rp, cx, cz):
+                ry = sum(p[1] for p in rp) / len(rp)
+                if 2.5 < cy - ry < 7:
+                    out.append((i, ry))
+                    break
+    return out
+
+
+def record_ceiling(game_dir, poly_dir, track, seed):
+    rs = _road_support()
+    rec = rs.SupportRecorder(game_dir)
+    polygons = rs.load_polygons(poly_dir / f'{track}-polygons.tsv')
+    rec.build_support(polygons)
+    m = rec.m
+    origin_at, dy_at = SCRATCH + 0x3000, SCRATCH + 0x3010
+    m.put_u32(REC, CAR)
+    m.put_u32(REC + 4, CAR)
+    rng = random.Random(seed)
+    places = ceiling_places(polygons)
+    rng.shuffle(places)
+    places = places[:80]
+    cases = []
+    for k, (i, road_y) in enumerate(places):
+        pts = polygons[i][0]
+        for _ in range(8):
+            w = [rng.random() for _ in pts]
+            w = [v / sum(w) for v in w]
+            x = sum(a * p[0] for a, p in zip(w, pts))
+            z = sum(a * p[2] for a, p in zip(w, pts))
+            if rng.random() < 0.75:
+                car_y = road_y + rng.uniform(0.2, 1.0)
+            else:
+                car_y = road_y + rng.uniform(-1.0, 5.0)
+            if rng.random() < 0.5:
+                origin = (x, car_y, z)
+            else:
+                origin = (x + rng.uniform(-4, 4), car_y + rng.uniform(0.0, 6.0), z + rng.uniform(-4, 4))
+            dy = rng.choice([1.15, 1.35, 2.0, 4.9, rng.uniform(0.3, 7.0)])
+            cases.append((f'{track}/{i}', (x, car_y, z), origin, dy))
+    rows = []
+    for name, car, origin, dy in cases:
+        car, origin, dy = [f32(v) for v in car], [f32(v) for v in origin], f32(dy)
+        m.put(CAR + 0x330, *car)
+        m.put(origin_at, *origin)
+        m.put(dy_at, dy)
+        al = m.call(CLAMP_UNDER_CEILING, 0, origin_at, dy_at, budget=20_000_000) & 0xff
+        out = m.get(dy_at, 1)[0]
+        hexes = lambda v: ','.join(f'{struct.unpack("<I", struct.pack("<f", c))[0]:08x}' for c in v)
+        rows.append([('case', name), ('car', hexes(car)), ('origin', hexes(origin)),
+                     ('dy_in', hexes([dy])), ('ret', al), ('dy', hexes([out]))])
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--module', default='nfs5.exe')
     parser.add_argument('--game-dir', type=Path, default=ROOT / 'local/game')
     parser.add_argument('--out-dir', type=Path, default=ROOT / 'local/fixtures')
+    parser.add_argument('--ceiling', action='store_true',
+                        help='record Camera_ClampUnderCeiling 0x461370 on real tracks')
+    parser.add_argument('--polygons', type=Path, default=ROOT / 'local/derived/support')
     args = parser.parse_args()
+    if args.ceiling:
+        rows = []
+        for seed, track in enumerate(CEILING_TRACKS):
+            runs = [record_ceiling(args.game_dir, args.polygons, track, seed) for _ in range(2)]
+            if runs[0] != runs[1]:
+                raise RuntimeError('non-deterministic recording')
+            rows += runs[0]
+            hits = sum(1 for r in runs[0] if r[4][1])
+            print(f'{track}: {len(runs[0])} calls, {hits} clamped')
+        write_tsv(args.out_dir / 'camera-ceiling.tsv', rows, [
+            'generated by scripts/research/replay-camera.py --ceiling (deterministic across two runs)',
+            'Camera_ClampUnderCeiling 0x461370 (player 0, origin*, dy*) on the real support tree (polygon-only)',
+            'f32 bit patterns: car +0x330, origin, dy in; ret = AL, dy after'])
+        return
     module, data = load_module(args.module, args.game_dir)
     runs = [record_all(module, data, args.game_dir) for _ in range(2)]
     if runs[0] != runs[1]:

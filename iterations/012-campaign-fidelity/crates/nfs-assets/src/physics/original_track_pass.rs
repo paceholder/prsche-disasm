@@ -2,8 +2,11 @@
 //! query, the near test, the contact class and the dispatch to the cylinder
 //! and box responses (`docs/re/track-objects.md` section 3).
 //!
-//! Approximation A171: objects come from a grid over their XZ bounds, one visit
-//! each, instead of the retained tree's leaf records (`0x473870`).
+//! Default (approximation A171): objects come from a grid over their XZ bounds, one
+//! visit each, instead of the retained tree's leaf records (`0x473870`). With a scene
+//! tree holding the specials ([`TrackObjectWorld::with_scene_tree`], built only with
+//! `experimental-original-port`) the recorded query `SupportTree::track_objects` is
+//! used instead: leaf order, duplicates kept.
 
 use std::collections::HashMap;
 
@@ -52,6 +55,7 @@ pub struct TrackObjectWorld {
     definitions: Vec<Option<AnimDefinition>>,
     states: Vec<SmashState>,
     grid: HashMap<(i32, i32), Vec<u32>>,
+    tree: Option<crate::surface::TrackObjectQuery>,
 }
 
 fn cell(v: f32) -> i32 {
@@ -92,7 +96,15 @@ impl TrackObjectWorld {
             definitions,
             states,
             grid,
+            tree: None,
         }
+    }
+
+    /// Use the original query 0x473870 on the retained scene tree; its specials must be
+    /// these objects in this order.
+    pub fn with_scene_tree(mut self, tree: crate::surface::TrackObjectQuery) -> Self {
+        self.tree = Some(tree);
+        self
     }
 
     pub fn objects(&self) -> &[TrackObject] {
@@ -108,9 +120,13 @@ impl TrackObjectWorld {
         self.states.fill(SmashState::Intact);
     }
 
-    /// Indices of the objects whose XZ bounds grown by 5 contain `position`,
-    /// in index order [VA 0x473870, 0x486510].
+    /// Indices of the objects whose XZ bounds grown by 5 contain `position` [VA 0x473870,
+    /// 0x486510]: with the scene tree in the original's leaf order with duplicates, else
+    /// each once in index order (A171).
     fn near(&self, position: [f32; 3]) -> Vec<usize> {
+        if let Some(tree) = &self.tree {
+            return tree.near(position, QUERY_RADIUS);
+        }
         let mut found: Vec<usize> = Vec::new();
         for cx in cell(position[0] - QUERY_RADIUS)..=cell(position[0] + QUERY_RADIUS) {
             for cz in cell(position[2] - QUERY_RADIUS)..=cell(position[2] + QUERY_RADIUS) {

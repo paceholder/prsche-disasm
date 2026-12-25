@@ -104,6 +104,7 @@ fn test_all_15_tracks_complete_physics_and_collision_audit() {
     println!("========================================================");
 
     let mut audited_count = 0;
+    let mut tree_objects_checked = 0;
 
     for &track_name in &TRACK_NAMES {
         let files = match load_track_assets(&track_dir, track_name) {
@@ -138,6 +139,27 @@ fn test_all_15_tracks_complete_physics_and_collision_audit() {
             Some(scene.topology.as_ref().unwrap().edges.len()),
             "{track_name}: source EDG vector missing from shared support tree"
         );
+        // Track objects in the retained tree: only with `experimental-original-port`. The
+        // original query 0x473870 finds every object from its own centre (the leaf holding
+        // the centre holds the object) and only objects within 5 m (0x486510).
+        match surface.track_object_query() {
+            None => assert!(
+                !cfg!(feature = "experimental-original-port") || scene.track_objects.is_empty(),
+                "{track_name}: specials missing from the scene tree"
+            ),
+            Some(query) => {
+                assert!(cfg!(feature = "experimental-original-port"));
+                for (i, object) in scene.track_objects.iter().enumerate() {
+                    let centre = object.centre();
+                    let near = query.near(centre, 5.0);
+                    assert!(near.contains(&i), "{track_name}: object {i} not near itself");
+                    for &j in &near {
+                        assert!(scene.track_objects[j].near_point(centre, 5.0));
+                    }
+                }
+                tree_objects_checked += scene.track_objects.len();
+            }
+        }
         assert!(
             surface.uses_original_support(),
             "{track_name}: original support backend absent"
@@ -361,6 +383,8 @@ fn test_all_15_tracks_complete_physics_and_collision_audit() {
         audited_count, 15,
         "Expected to audit all 15 tracks, audited: {audited_count}"
     );
+    println!("track objects checked on the scene tree: {tree_objects_checked}");
+    assert_eq!(cfg!(feature = "experimental-original-port"), tree_objects_checked > 0);
     println!("========================================================");
     println!("ALL 15 TRACKS PASSED PHYSICS, SURFACE & BARRIER AUDIT!");
     println!("========================================================\n");

@@ -358,7 +358,7 @@ fn plane_normal(p: [[f32; 3]; 3]) -> [f32; 3] {
 const CAP: f32 = f32::from_bits(0x3f7f_f972);
 
 /// 0x48a060: the height of plane `n` through `p` at `q` (x87, not rounded).
-fn plane_height(n: [f32; 3], p: [f32; 3], q: [f32; 3]) -> f64 {
+pub(crate) fn plane_height(n: [f32; 3], p: [f32; 3], q: [f32; 3]) -> f64 {
     let n = n.map(f64::from);
     let p = p.map(f64::from);
     let q = q.map(f64::from);

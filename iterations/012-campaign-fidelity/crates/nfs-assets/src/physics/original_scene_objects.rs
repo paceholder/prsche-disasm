@@ -52,6 +52,22 @@ pub struct SpecialObject {
     pub upper: [f32; 3],
 }
 
+impl SpecialObject {
+    /// `0x486510` (thiscall on the object, `(pos, r)`): `pos` within `r` of the XZ bounds
+    /// `+8..+0x1f`. x87, nothing stored: `pos.x + r < lower.x` fails, `pos.x − r > upper.x`
+    /// fails (`test ah, 1` / `test ah, 0x41`; a NaN fails the lower tests and passes the
+    /// upper ones), same in z. Recorded with `0x473870`
+    /// (`scripts/research/replay-track-query.py`).
+    pub fn near_point(&self, pos: [f32; 3], r: f32) -> bool {
+        let r = r as f64;
+        let (x, z) = (pos[0] as f64, pos[2] as f64);
+        x + r >= self.lower[0] as f64
+            && !(x - r > self.upper[0] as f64)
+            && z + r >= self.lower[2] as f64
+            && !(z - r > self.upper[2] as f64)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SceneObject {
     Edge(EdgeObject),

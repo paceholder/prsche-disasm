@@ -24,7 +24,9 @@ pub use race::{
     BarrierHit, CheckpointGate, CountdownCue, CourseProgressTracker, CourseWaypoint, LapTracker,
     RaceParticipant, RacePhase, RaceSession, TrackCourse,
 };
-pub use surface::{RoadSurface, RoadSurfaceReport, RoadTriangle, RoadTriangleIdentity, SurfaceHit};
+pub use surface::{
+    RoadSurface, RoadSurfaceReport, RoadTriangle, RoadTriangleIdentity, SurfaceHit, TrackObjectQuery,
+};
 
 #[derive(Debug, Clone)]
 pub struct Vertex {

@@ -67,6 +67,20 @@ impl TrackObject {
         }
     }
 
+    /// The special object of the retained scene tree (type 0): vtable 0x5b490c / 0x5b4938,
+    /// bounds `+8..+0x1f`.
+    pub fn scene_object(&self) -> super::original_scene_objects::SceneObject {
+        use super::original_scene_objects::{SceneObject, SpecialKind, SpecialObject};
+        SceneObject::Special(SpecialObject {
+            kind: match self.shape {
+                ObjectShape::Cylinder => SpecialKind::Cylinder,
+                ObjectShape::Box { .. } => SpecialKind::Box,
+            },
+            lower: self.bounds_min,
+            upper: self.bounds_max,
+        })
+    }
+
     /// `0x486510(point, r)`: whether the XZ bounds grown by `r` contain the point.
     pub fn near_point(&self, point: [f32; 3], r: f32) -> bool {
         let (px, pz) = (point[0] as f64, point[2] as f64);

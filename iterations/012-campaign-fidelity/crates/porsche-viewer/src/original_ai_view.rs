@@ -16,6 +16,8 @@ use nfs_assets::race::original_ai::field::{FieldQueue, OriginalAiField};
 
 struct Queue<'a> {
     surface: Option<&'a nfs_assets::RoadSurface>,
+    /// The node graph (camera slope).
+    nodes: Option<&'a nfs_assets::race::original_ai::track::TrackNodes>,
     body_owner: &'a mut OriginalSupportOwner,
     camera: &'a mut nfs_assets::camera::PlayerCamera,
     half: [f32; 3],
@@ -116,11 +118,10 @@ impl FieldQueue for Queue<'_> {
         self.race.as_deref_mut()
     }
 
-    fn camera(&mut self, player: &OriginalCar) {
-        self.camera.step(
-            &nfs_assets::physics::original_vehicle::driver::camera_car(player, self.half),
-            &mut nfs_assets::camera::FlatWorld,
-        );
+    fn camera(&mut self, player: &OriginalCar, node: i16) {
+        let mut view = nfs_assets::physics::original_vehicle::driver::camera_car(player, self.half);
+        view.node_08 = node;
+        self.camera.step(&view, &mut crate::renderer::camera_world(self.surface, self.nodes));
     }
 }
 
@@ -288,6 +289,7 @@ impl Renderer {
             self.race_table.is_some() && cfg!(feature = "experimental-original-port");
         let mut queue = Queue {
             surface: self.road_surface.as_ref(),
+            nodes: self.original_ai_track.as_ref().map(|t| &t.nodes),
             body_owner: &mut self.body_support_owner,
             camera: &mut self.player_camera,
             half: player.half_extents,
@@ -297,11 +299,10 @@ impl Renderer {
             awake: Vec::new(),
             race: self.race_table.as_mut(),
         };
-        queue.camera.advance(
-            0.0,
-            &nfs_assets::physics::original_vehicle::driver::camera_car(&player.car, player.half_extents),
-            &mut nfs_assets::camera::FlatWorld,
-        );
+        let mut view =
+            nfs_assets::physics::original_vehicle::driver::camera_car(&player.car, player.half_extents);
+        view.node_08 = player.locator.track.node_00;
+        queue.camera.advance(0.0, &view, &mut crate::renderer::camera_world(queue.surface, queue.nodes));
         // Previous and current 64 Hz states for drawing (A106).
         let sample = |player: &nfs_assets::physics::original_vehicle::OriginalVehicle,
                       camera: &nfs_assets::camera::PlayerCamera| {

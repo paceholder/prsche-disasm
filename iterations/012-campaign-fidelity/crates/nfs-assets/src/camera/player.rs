@@ -21,6 +21,9 @@ use super::original::{
 /// list (BumperCam2, BumperCam, TailCam0, HeliCam2) is overwritten by it. `Camera_Cycle`
 /// picks `list[index & 3]`.
 pub const CYCLE_LIST: [i16; 4] = [0, 1, 2, 3];
+/// `+0xbe` after `Camera_RaceInit 0x4640b0`: every race init (replays too) starts the cycle at
+/// `list[0]` (with the Options defaults BumperCam).
+pub const RACE_INIT_CYCLE_INDEX: i16 = 0;
 /// Camera id of the AnimCam race intro (`Camera_RaceInit 0x4640b0` starts in it).
 pub const ANIM_CAM: i16 = 14;
 /// Steps after a camera change with the fixed 0.1 lag (`+0xc1 = 0x32`).
@@ -85,7 +88,9 @@ pub struct PlayerCamera {
 
 impl PlayerCamera {
     /// `Camera_RaceInit 0x4640b0`: row 1 and `+0x4c` from the car's cockpit camera, id AnimCam.
-    /// The first [`advance`](Self::advance) sets `CYCLE_LIST[cycle_index & 3]`.
+    /// The first [`advance`](Self::advance) sets `CYCLE_LIST[cycle_index & 3]`. The original
+    /// race init stores index 0 (so the race starts in `list[0]`, `Camera_UpdateAnim 0x462f30`);
+    /// a race passes [`RACE_INIT_CYCLE_INDEX`], other indices are a test convenience.
     pub fn new(driver: DriverCamera, cycle_index: i16) -> Self {
         let mut params = CAMERA_PARAMS;
         params[1].offset = driver.position;
@@ -147,8 +152,10 @@ impl PlayerCamera {
         self.record.id_bc < 2
     }
 
-    /// Restart from the race-init state (the next advance sets the camera again).
+    /// Restart from the race-init state (`Camera_RaceInit 0x4640b0`: id AnimCam, cycle index 0;
+    /// the next advance sets the camera again).
     pub fn restart(&mut self) {
+        self.cycle_index = RACE_INIT_CYCLE_INDEX;
         self.record.id_bc = ANIM_CAM;
         self.record.flags_c0 = (self.record.flags_c0 & 0x80) | 0x20;
         self.record.half_fov_58 = 37.5;
@@ -492,9 +499,10 @@ mod tests {
         assert_eq!(steps, 274);
         assert_eq!(cam.name(), "TailCam0");
         assert_eq!(cam.record.settle_c1, SETTLE_STEPS - 1);
-        // A restart replays the intro.
+        // A restart replays the intro and resets the cycle to list[0] (BumperCam).
         cam.restart();
         assert!(cam.in_intro());
+        assert_eq!(cam.cycle_index, 0);
         cam.advance(0.001, &c, &mut FlatWorld);
         assert_eq!(cam.record.eye_24, first);
     }

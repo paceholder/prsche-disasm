@@ -115,9 +115,9 @@ impl SupportTree {
                         SupportVertices::Quad(v) => v.iter().flatten().all(|v| v.is_finite()),
                     }
             }),
-            SceneRef::Object(index) => objects
-                .get(index)
-                .is_some_and(|object| matches!(object, SceneObject::Edge(_)) && object.is_finite()),
+            // EDG (type 2) and cylinder/box special objects (type 0): both use the
+            // vtable +4 centre / +8 bounds callbacks in 0x484320.
+            SceneRef::Object(index) => objects.get(index).is_some_and(SceneObject::is_finite),
         };
         if !valid {
             return Err("invalid or unproven mixed scene object".into());
@@ -227,6 +227,71 @@ impl SupportTree {
         (flags.unwrap_or(0), node)
     }
 
+    /// `0x473420 (pos, radius)`: the pure-ceiling polygons over `pos`. For every leaf of
+    /// `0x484630` at `pos` within `radius`, in leaf order, and every type-1 record of the leaf
+    /// in record order: the polygon contains `pos` in XZ, and its flags word `+0xa` has bit
+    /// 0x8000 set and no surface nibble (`& 0xf == 0`). A polygon held by two leaves is listed
+    /// twice, as in the original. A leaf without a record vector is skipped (the original
+    /// dereferences it).
+    pub fn ceiling_polygons(
+        &self,
+        polygons: &[SupportPolygon],
+        pos: [f32; 3],
+        radius: f32,
+    ) -> Vec<usize> {
+        let mut leaves = vec![];
+        self.segment_leaves(0, pos, radius, &mut leaves);
+        let mut out = vec![];
+        for leaf in leaves {
+            let Some(records) = &self.nodes[leaf].records else {
+                continue;
+            };
+            for record in records {
+                let SceneRef::Polygon(index) = *record else {
+                    continue;
+                };
+                let Some(polygon) = polygons.get(index) else {
+                    continue;
+                };
+                if polygon.contains_xz(pos)
+                    && polygon.flags_word_a & 0x8000 != 0
+                    && polygon.flags_word_a & 0xf == 0
+                {
+                    out.push(index);
+                }
+            }
+        }
+        out
+    }
+
+    /// `0x473870 (pos, r)`: the track objects near `pos`. For every leaf of `0x484630` at
+    /// `pos` with the literal radius 3.0 (not `r`), in leaf order, and every record of the
+    /// leaf in record order: special objects (type 0, `SceneObject::Special`) passing the
+    /// `0x486510` bounds test with `r`. No dedup: an object held by k leaves is listed k
+    /// times, as the caller 0x498de0 walks it. A leaf without a record vector is skipped.
+    /// Recorded: `scripts/research/replay-track-query.py`.
+    pub fn track_objects(&self, objects: &[SceneObject], pos: [f32; 3], r: f32) -> Vec<usize> {
+        let mut leaves = vec![];
+        self.segment_leaves(0, pos, 3.0, &mut leaves);
+        let mut out = vec![];
+        for leaf in leaves {
+            let Some(records) = &self.nodes[leaf].records else {
+                continue;
+            };
+            for record in records {
+                let SceneRef::Object(index) = *record else {
+                    continue;
+                };
+                if let Some(SceneObject::Special(object)) = objects.get(index) {
+                    if object.near_point(pos, r) {
+                        out.push(index);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// 0x4740d0 requires a nonnull owner polygon before traversing type-2
     /// records. 0x484630 walks leaves using the first endpoint and the source
     /// radius abs(dx)+abs(dz). It does not use a segment's tight AABB.
@@ -281,7 +346,10 @@ impl SupportTree {
         Ok(best)
     }
 
-    fn segment_leaves(&self, node: usize, point: [f32; 3], radius: f32, output: &mut Vec<usize>) {
+    /// `0x484630 (point, radius, out)`: the leaves under `node` whose cell can hold a point
+    /// within `radius` (per axis) of `point`, in the order −X−Z, −X+Z, +X−Z, +X+Z, with the
+    /// test `point − r < mid` / `point + r >= mid`.
+    pub(crate) fn segment_leaves(&self, node: usize, point: [f32; 3], radius: f32, output: &mut Vec<usize>) {
         let children = self.nodes[node].cell.children;
         if children.iter().all(Option::is_none) {
             output.push(node);

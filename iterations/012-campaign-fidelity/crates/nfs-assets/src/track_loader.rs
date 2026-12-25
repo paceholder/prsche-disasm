@@ -835,7 +835,24 @@ pub fn load_direction(files: &AssetFiles, track: &str, reverse: bool) -> Result<
         }
     };
     let edge_count = original_edges.len();
-    let road_surface = RoadSurface::from_original_scene_support(support, &names, original_edges)?;
+    // With `experimental-original-port`: the track objects' cylinder/box specials go into
+    // the retained tree in article order with the polygons (0x4750b0 -> 0x4883bc), bounds
+    // from the TrackObject (A170), so `TrackObjectWorld` can use the original query
+    // 0x473870. The default keeps the polygon-then-EDG tree the support recordings used.
+    let specials = if cfg!(feature = "experimental-original-port") {
+        track_objects
+            .iter()
+            .map(|object| (object.article_index, object.scene_object()))
+            .collect()
+    } else {
+        vec![]
+    };
+    let road_surface = RoadSurface::from_original_scene_support_with_specials(
+        support,
+        &names,
+        original_edges,
+        specials,
+    )?;
     let (polygons, nodes) = road_surface.original_support_counts().unwrap();
     scene.diagnostics.push(format!(
         "Original scene support: {polygons} polygons, {edge_count} EDG objects, {nodes} nodes; special={skipped_special}, disabled={skipped_disabled}, library={skipped_library}, degenerate={}. Porsche.exe 4750b0/48839f + 487e80/485100 -> 4883bc/4883f5 -> 484ae0 -> 474060/499a70. Special objects and original force/body response binding remain incomplete.",
