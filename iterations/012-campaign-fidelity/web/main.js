@@ -2007,6 +2007,7 @@ if (raceContinueBtn) {
 // Original in-race pause (docs/re/pause.md, web/pause-menu.js): the race clock and the scheduler stop
 // (viewer.set_paused), music stops through the phase 3 event (Audio_Pause 0x4ab150).
 const pauseMenu = new PauseMenu();
+let pausePressed = false; // mouse button held (sunken button bevel)
 let pauseText = null; // { drawText, textWidth } of frontend.js, loaded with the HUD
 
 function pauseLive() {
@@ -2049,18 +2050,21 @@ function pauseSync() {
 
 function pauseDraw() {
   if (!pauseCanvas) return;
-  pauseCanvas.hidden = !pauseMenu.isOpen;
-  if (!pauseMenu.isOpen) return;
+  pauseCanvas.hidden = !pauseMenu.visible;
+  if (!pauseMenu.visible) return;
   pauseSync();
   pauseMenu.strings = raceHud?.strings ?? {};
   drawPauseMenu(pauseCanvas.getContext("2d"), pauseMenu, {
     fe: raceHud?.fe, fonts: raceHud?.fonts ?? {}, ...(pauseText ?? {}),
+    clock: performance.now() / 1000 * 32, pressed: pausePressed, // 0x606ac8 runs at 32 Hz
   });
 }
 
 function openPause(frozen = false) {
   if (!frozen && !pauseLive()) return false;
   viewer.set_paused(true);
+  // Original window look (docs/re/pause.md section 8): ported from the disassembly, not recorded.
+  pauseMenu.original = !!viewer.experimental_original_port_enabled?.();
   pauseMenu.open();
   clearNavigation();
   ensureRaceHud().then(() => import("./frontend.js")).then(fe => {
@@ -2158,7 +2162,10 @@ function leaveReplay() {
 if (pauseCanvas) {
   const local = e => { const r = pauseCanvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   pauseCanvas.addEventListener("pointermove", e => { pauseMenu.pointerMove(...local(e)); pauseDraw(); });
-  pauseCanvas.addEventListener("pointerdown", e => { e.preventDefault(); pauseCode(pauseMenu.click(...local(e))); });
+  pauseCanvas.addEventListener("pointerdown", e => { e.preventDefault(); pausePressed = true; pauseCode(pauseMenu.click(...local(e))); });
+  const release = () => { pausePressed = false; };
+  pauseCanvas.addEventListener("pointerup", release);
+  pauseCanvas.addEventListener("pointerleave", release);
 }
 
 function setMenuVisible(visible) {
@@ -3676,7 +3683,7 @@ let frameMs = 0; // smoothed frame time for the debug panel
 function animate(now = 0) {
   resizeCanvas();
   touchControls?.sync(touchLive());
-  if (pauseMenu.isOpen) pauseDraw();
+  if (pauseMenu.visible) { pauseMenu.advance(); pauseDraw(); }
   applyPendingCamera();
   if (frontEnd?.visible) {
     frontEnd.render(now);
