@@ -393,6 +393,23 @@ fn track_alpha_mode(render_method: &str, state: Option<[i32; 6]>, rgba: &[u8]) -
     }
 }
 
+/// Size of the zeroed sky config block of 0x459660 (`0x59ecb0(0x71dc, 0, "SkyCnfig")`).
+const SKY_CONFIG_BLOCK: usize = 0x71dc;
+
+/// `Sky/<stem>.<ext>` among the track files (case-insensitive, not under `Sky New`).
+fn sky_config_file<'a>(files: &'a AssetFiles, stem: &str, ext: &str) -> Option<(String, &'a [u8])> {
+    let want = format!("{}.{ext}", stem.to_ascii_lowercase());
+    files
+        .iter()
+        .find(|(k, _)| {
+            let low = k.replace('\\', "/").to_ascii_lowercase();
+            (low.contains("/sky/") || low.starts_with("sky/"))
+                && !low.contains("sky new")
+                && low.rsplit('/').next() == Some(want.as_str())
+        })
+        .map(|(k, d)| (k.clone(), d.as_slice()))
+}
+
 pub fn load(files: &AssetFiles, track: &str) -> Result<Scene, String> {
     load_direction(files, track, false)
 }
@@ -467,9 +484,15 @@ pub fn load_direction(files: &AssetFiles, track: &str, reverse: bool) -> Result<
         sky_map: None,
         sky_map_b: None,
         sky_layers_b: [None, None],
+        sky_clouds: [None, None],
+        sky_layer_blends: [false, true],
         sky_weather: None,
         sun_position: None,
+        sun_shown: false,
         flare: None,
+        flare_registry: Vec::new(),
+        sky_fsh_names: Vec::new(),
+        sky_fsh_textures: Vec::new(),
         env_textures: Vec::new(),
         env_sections: Vec::new(),
         topology: None,
@@ -1074,15 +1097,31 @@ pub fn load_direction(files: &AssetFiles, track: &str, reverse: bool) -> Result<
     }
 
     // --- Sun from the sky config Sky/<track>.bin ---
-    let sky_bin = files.iter().find(|(k, _)| {
-        let low = k.replace('\\', "/").to_ascii_lowercase();
-        (low.contains("/sky/") || low.starts_with("sky/"))
-            && !low.contains("sky new")
-            && low.rsplit('/').next() == Some(&format!("{}.bin", track.to_ascii_lowercase()))
-    });
+    // `SkyConfig_Load` 0x459660 (with `experimental-original-port`: decompile read and upstream
+    // proof, not recorded): a missing `Sky/<track>.bin` falls back to `Sky/default.bin`, then to
+    // a zeroed version-0 block of 0x71dc bytes that the upgrade fills (`sky_config_file`).
+    let zeroed_config: Vec<u8>;
+    let sky_bin = match sky_config_file(files, track, "bin") {
+        Some(found) => Some(found),
+        None if cfg!(feature = "experimental-original-port") => match sky_config_file(files, "default", "bin") {
+            Some((key, data)) => {
+                scene.diagnostics.push(format!("Sky: no {track}.bin, using {key} (0x459660)"));
+                Some((key, data))
+            }
+            None => {
+                zeroed_config = vec![0; SKY_CONFIG_BLOCK];
+                scene.diagnostics.push(format!("Sky: no {track}.bin or default.bin, zeroed v0 config (0x459660)"));
+                Some(("zeroed sky config".to_string(), &zeroed_config[..]))
+            }
+        },
+        None => None,
+    };
     if let Some((key, data)) = sky_bin {
         match nfs_formats::parse_sky_sun(data) {
-            Ok(sun) => scene.sun_position = Some(to_scene_coordinates(sun.position())),
+            Ok(sun) => {
+                scene.sun_position = Some(to_scene_coordinates(sun.position()));
+                scene.sun_shown = sun.shown();
+            }
             Err(e) => scene.diagnostics.push(format!("Sky {key}: {e}")),
         }
         match nfs_formats::parse_sky_dome(data) {
@@ -1117,24 +1156,14 @@ pub fn load_direction(files: &AssetFiles, track: &str, reverse: bool) -> Result<
     }
 
     // --- Sky texture loading ---
-    let sky_fsh_key = files
-        .keys()
-        .find(|k| {
-            let low = k.to_ascii_lowercase();
-            (low.contains("/sky/") || low.starts_with("sky/"))
-                && !low.contains("sky new")
-                && low.ends_with(".fsh")
-                && {
-                    let stem = low
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or("")
-                        .strip_suffix(".fsh")
-                        .unwrap_or("");
-                    stem.eq_ignore_ascii_case(track)
-                }
-        })
-        .cloned();
+    // `0x45dbd0` binds `Sky/<track>.fsh`, or `Sky/default.fsh` when it does not open; the sky
+    // layers and the flare's sky cache (0x460a50) use the same pack. The fallback only with
+    // `experimental-original-port` (decompile read and upstream proof, not recorded).
+    let sky_fsh_key = sky_config_file(files, track, "fsh").map(|(k, _)| k).or_else(|| {
+        cfg!(feature = "experimental-original-port")
+            .then(|| sky_config_file(files, "default", "fsh").map(|(k, _)| k))
+            .flatten()
+    });
 
     if let Some(sky_key) = sky_fsh_key {
         if let Some(sky_data) = files.get(&sky_key) {
@@ -1173,6 +1202,51 @@ pub fn load_direction(files: &AssetFiles, track: &str, reverse: bool) -> Result<
                             .filter(|n| !n.eq_ignore_ascii_case("none"))
                             .and_then(by_name)
                             .map(tex);
+                    }
+                    // Cloud textures of the MULTI* layers (`FUN_0045b5a0`: `flat` is the blank
+                    // texture of the pack, `none` no layer).
+                    for slot in 0..2 {
+                        scene.sky_clouds[slot] = scene
+                            .sky_map
+                            .as_ref()
+                            .map(|b| b.clouds[slot].as_str())
+                            .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case("none") && !n.eq_ignore_ascii_case("flat"))
+                            .and_then(by_name)
+                            .map(tex);
+                    }
+                    // Material blending per layer (`FUN_0045b5a0` -> 0x5379f0 / 0x537a40,
+                    // recorded): needs the cloud's FSH format and the maps' alpha.
+                    if let Some(b) = scene.sky_map.as_ref() {
+                        let formats: std::collections::HashMap<String, u32> = nfs_formats::parse_fsh_entries(sky_data)
+                            .map(|e| e.into_iter().map(|e| (e.name, e.format)).collect())
+                            .unwrap_or_default();
+                        for slot in 0..2 {
+                            let same = scene
+                                .sky_map_b
+                                .as_ref()
+                                .is_none_or(|rb| rb.maps[slot].eq_ignore_ascii_case(&b.maps[slot]));
+                            let a = scene.sky_layers[slot].as_ref().map(|t| t.rgba.as_slice());
+                            let bm = scene.sky_layers_b[slot].as_ref().map(|t| t.rgba.as_slice());
+                            let opaque = nfs_formats::sky_map_opaque(a, bm, same);
+                            let cloud = b.clouds[slot].as_str();
+                            let format = formats.get(&cloud.to_ascii_lowercase()).copied();
+                            scene.sky_layer_blends[slot] = nfs_formats::sky_layer_blends(cloud, format, opaque);
+                        }
+                    }
+                    // Directory and images for flare textures (0x452120 searches the sky
+                    // pack first); the images follow the directory one to one.
+                    scene.sky_fsh_names = nfs_formats::fsh_directory_names(sky_data).unwrap_or_default();
+                    if sky_images.len() == scene.sky_fsh_names.len() {
+                        scene.sky_fsh_textures = sky_images
+                            .iter()
+                            .zip(&scene.sky_fsh_names)
+                            .map(|(img, &name)| Texture {
+                                name: nfs_formats::flare::fsh_name_text(name),
+                                width: img.width,
+                                height: img.height,
+                                rgba: img.rgba.clone(),
+                            })
+                            .collect();
                     }
                     // Look for the horizon panorama texture ("horz")
                     if let Some(horz) = sky_images.iter().find(|img| img.name == "horz") {
@@ -2195,6 +2269,8 @@ mod tests {
         let scene = load(&files, "skidpad").unwrap();
         // Skidpad.bin: a = -122.1, theta = 0.65 turn, h = 115.5, s = 0.537.
         assert_eq!(scene.sun_position.is_some(), sky.is_some());
+        // |a| = 122.1 >= 0.02: SunFlare_Init 0x460780 shows the sun.
+        assert_eq!(scene.sun_shown, sky.is_some());
         if let Some(sun) = scene.sun_position {
             let elevation = sun[1].atan2(sun[0].hypot(sun[2])).to_degrees();
             assert!((40.0..45.0).contains(&elevation), "sun elevation {elevation}");
@@ -2236,6 +2312,47 @@ mod tests {
             surface.report().accepted,
             surface.original_support_counts().unwrap().0
         );
+    }
+
+    /// 0x459660 / 0x45dbd0 fallbacks (feature only): without `Sky/skidpad.*` the loader takes
+    /// `Sky/default.bin` and `Sky/default.fsh`, and without those a zeroed version-0 config.
+    #[test]
+    fn local_sky_falls_back_to_default_then_zeroed_config() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../local/game/GameData/Track");
+        let read = |p: &str| std::fs::read(root.join(p)).ok();
+        let (Some(crp), Some(fsh), Some(bin), Some(sky_fsh)) =
+            (read("skidpad.crp"), read("skidpad.fsh"), read("Sky/default.bin"), read("Sky/default.fsh"))
+        else {
+            return;
+        };
+        let mut files = AssetFiles::new();
+        files.insert("skidpad.crp".into(), crp);
+        files.insert("skidpad.fsh".into(), fsh);
+        let Some(animdefs) = read("animdefs.txt") else {
+            return;
+        };
+        files.insert("animdefs.txt".into(), animdefs);
+        let bare = load(&files, "skidpad").unwrap();
+        files.insert("GameData/Track/Sky/default.bin".into(), bin);
+        files.insert("GameData/Track/Sky/default.fsh".into(), sky_fsh);
+        let fallback = load(&files, "skidpad").unwrap();
+        if cfg!(feature = "experimental-original-port") {
+            // default.bin (version 7, offsets 0): a sun position, overhead, so not drawn.
+            assert!(fallback.sun_position.is_some() && fallback.sky_dome.is_some());
+            assert!(!fallback.sun_shown);
+            assert_eq!(fallback.sky_fsh_names.len(), 8);
+            assert!(fallback.sky_texture.is_some(), "default.fsh has `horz`");
+            // Zeroed v0 block: the upgrade defaults (rotation 0, height 75, curvature 0.0004,
+            // scale 0.1) put the sun straight up at 7.5.
+            let sun = bare.sun_position.expect("zeroed config has a sun position");
+            assert!(sun[0].abs() < 1e-6 && (sun[1] - 7.5).abs() < 1e-5 && sun[2].abs() < 1e-6, "{sun:?}");
+            assert!(!bare.sun_shown && bare.sky_fsh_names.is_empty());
+        } else {
+            for scene in [&bare, &fallback] {
+                assert!(scene.sun_position.is_none() && scene.sky_dome.is_none());
+                assert!(scene.sky_fsh_names.is_empty() && scene.sky_texture.is_none());
+            }
+        }
     }
 
     #[test]

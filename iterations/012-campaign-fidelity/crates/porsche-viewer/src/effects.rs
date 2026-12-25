@@ -470,29 +470,34 @@ impl Effects {
     pub fn set_textures(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, textures: &[Texture]) {
         self.textures.clear();
         for texture in textures {
-            if texture.width == 0
-                || texture.height == 0
-                || texture.rgba.len() as u64 != u64::from(texture.width) * u64::from(texture.height) * 4
-            {
-                continue;
-            }
-            let view = crate::renderer::upload_texture(device, queue, texture.width, texture.height, &texture.rgba);
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(&texture.name),
-                layout: &self.texture_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            });
-            self.textures.insert(texture.name.clone(), group);
+            self.add_texture(device, queue, texture.name.clone(), texture);
         }
+    }
+
+    /// Upload one texture under `key` (a flare texture of the sky pack: `sky:<name>`).
+    pub fn add_texture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: String, texture: &Texture) {
+        if texture.width == 0
+            || texture.height == 0
+            || texture.rgba.len() as u64 != u64::from(texture.width) * u64::from(texture.height) * 4
+        {
+            return;
+        }
+        let view = crate::renderer::upload_texture(device, queue, texture.width, texture.height, &texture.rgba);
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(&texture.name),
+            layout: &self.texture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        self.textures.insert(key, group);
     }
 
     /// Draw shadows (alpha blended) and glares (additive) into `target`,

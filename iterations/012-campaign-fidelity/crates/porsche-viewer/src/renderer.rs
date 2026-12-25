@@ -512,8 +512,71 @@ struct SkyState {
     texture_group: wgpu::BindGroup,
     /// Uniform with the horizon placement; only `view_projection` changes per frame.
     uniform: SkyUniform,
-    /// Drift of the two layers, UV per second (`sky_drift_velocity`).
-    drift: [f32; 4],
+    /// Per-frame animation of the `MULTI*` layers' UVs (wind drift, camera offset, warp).
+    anim: SkyAnim,
+    /// The layer is a BASIC layer drawn on the dome (`sky_dome_layers`): BasicSky's cell cull.
+    basic: bool,
+}
+
+/// The `MULTI*` layer animation of `SkyManager_Update` 0x45d030 (recorded,
+/// `replay-sky-update.py`): per drawn frame `sky_frame_ticks` of the 64 Hz scheduler step,
+/// the camera vector in the dome frame (`sky_camera_vector`), and the UV grid update
+/// (`SkyGridAnim`: drift, camera offset, warp), whose blended `1 / scale`, offsets and warp
+/// offsets the shader adds to `grid * 1/scale`.
+struct SkyAnim {
+    map: Option<nfs_formats::SkyMapBlock>,
+    angle: f32,
+    grid: Option<nfs_formats::SkyGridAnim>,
+    start: Option<f64>,
+    last_step: Option<i32>,
+}
+
+impl SkyAnim {
+    fn new(map: Option<&nfs_formats::SkyMapBlock>, dome: Option<&nfs_formats::SkyDome>) -> Self {
+        let multi = map.filter(|m| sky_dome_layers(Some(m))).cloned();
+        SkyAnim { map: multi, angle: dome.map_or(0.0, |d| d.angle), grid: None, start: None, last_step: None }
+    }
+
+    /// One drawn frame at wall time `now` (seconds): the camera eye in original axes, the
+    /// weather blend; the grid is built on the first frame from the shared generator (the
+    /// original builds it with the sky; its stream position differs, A194).
+    fn frame(&mut self, now: f64, eye: [f32; 3], blend: f32, random: &mut nfs_assets::precipitation::GameRandom) {
+        let Some(map) = &self.map else { return };
+        let grid = self.grid.get_or_insert_with(|| {
+            // The map objects' sprite records draw 2 numbers each, 200 per map (0x45dd90).
+            for _ in 0..map.maps.iter().filter(|m| !m.eq_ignore_ascii_case("none")).count() * 400 {
+                random.unit();
+            }
+            nfs_formats::SkyGridAnim::new(map, map.drawn_layers(), &mut || random.unit())
+        });
+        let start = *self.start.get_or_insert(now);
+        // g_SchedStep [0x606ac4]: 64 steps per second of the engine clock.
+        let step = ((now - start) * 64.0).floor() as i32;
+        let ticks = nfs_formats::sky_frame_ticks(self.last_step, step);
+        self.last_step = Some(step);
+        if grid.animated() {
+            let camera = nfs_formats::sky_camera_vector(self.angle, eye[0], eye[2]);
+            grid.update(camera, blend, ticks, &mut || random.unit());
+        }
+    }
+
+    /// Uniform fields: `uv_inv` (layer 0 and 1 `1 / scale`), `drift` (layer 0 and 1 offset =
+    /// `f32(drift + camera)`), `warp` (the 256 vertex warp offsets, two per vec4).
+    fn fill(&self, u: &mut SkyUniform) {
+        let Some(g) = &self.grid else { return };
+        for i in 0..2 {
+            u.uv_inv[2 * i] = g.inv[i][0];
+            u.uv_inv[2 * i + 1] = g.inv[i][1];
+            for k in 0..2 {
+                u.drift[2 * i + k] = g.drift[i][k] + g.camera[i][k];
+            }
+        }
+        for (k, w) in g.warp.iter().enumerate() {
+            u.warp[k / 2][2 * (k % 2)] = w[0];
+            u.warp[k / 2][2 * (k % 2) + 1] = w[1];
+        }
+        u.blend[1] = 1.0;
+    }
 }
 
 #[repr(C)]
@@ -908,11 +971,52 @@ struct CarWheelRender {
 
 /// Car, track and object shader (`car.wgsl`).
 pub(crate) const CAR_SHADER: &str = include_str!("car.wgsl");
-/// Sky dome mapping remains experimental; default retains the pre-PR26 A4 mapping.
-#[cfg(feature = "experimental-original-port")]
+/// Sky pass with the original dome (`sky.wgsl`). `MULTI*` and BASIC sky-map layers are
+/// recorded (`replay-sky-layer.py`, `replay-sky-draw.py`, `tests/original_sky_layer.rs`,
+/// `tests/original_sky_draw.rs`) and use it in every build; the sky fog and the clear colour
+/// (A317) stay behind `experimental-original-port`.
 pub(crate) const SKY_SHADER: &str = include_str!("sky.wgsl");
-#[cfg(not(feature = "experimental-original-port"))]
-pub(crate) const SKY_SHADER: &str = include_str!("sky-baseline.wgsl");
+/// Pre-PR26 sky (A4 flat plane behind the horizon ring): the default without a layer table.
+pub(crate) const SKY_BASELINE_SHADER: &str = include_str!("sky-baseline.wgsl");
+
+/// Shader of the sky pass: the original dome for `MULTI*` blocks (recorded) and BASIC blocks
+/// on the dome (`sky_dome_layers`), otherwise the baseline unless `experimental-original-port`
+/// is on.
+pub(crate) fn sky_shader_source(map: Option<&nfs_formats::SkyMapBlock>) -> &'static str {
+    if cfg!(feature = "experimental-original-port") || sky_dome_layers(map) {
+        SKY_SHADER
+    } else {
+        SKY_BASELINE_SHADER
+    }
+}
+
+/// The sky shader as compiled: the horizon-ring seam clamp (`SEAM_CLAMP` of `sky.wgsl`) is
+/// only on with `experimental-original-port` (verified by headless screenshots, not recorded).
+pub(crate) fn sky_shader_wgsl(map: Option<&nfs_formats::SkyMapBlock>) -> std::borrow::Cow<'static, str> {
+    let source = sky_shader_source(map);
+    if cfg!(feature = "experimental-original-port") || !source.contains("const SEAM_CLAMP: f32 = 1.0;") {
+        source.into()
+    } else {
+        source.replace("const SEAM_CLAMP: f32 = 1.0;", "const SEAM_CLAMP: f32 = 0.0;").into()
+    }
+}
+
+fn sky_is_multi(map: Option<&nfs_formats::SkyMapBlock>) -> bool {
+    map.is_some_and(|m| m.kind.starts_with("MULTI"))
+}
+
+/// BASIC layers (BasicSky 0x45adf0) drawn as the original does: one dome layer, map slot 0 as
+/// vertex colours times cloud slot 0, the one-layer UV grid 0x45e8e0 and the render cull of
+/// 0x45b380. Recorded (`replay-sky-draw.py --tracks` on Canyon and Monaco and `--edges`,
+/// `replay-sky-update.py` BASIC cases), so in every build; the A195 texture path is gone for
+/// BASIC.
+const BASIC_SKY_PORT: bool = true;
+
+/// Whether the block's layers are drawn on the dome as vertex-colour layers (the `MULTI*` path
+/// of `sky.wgsl`): `MULTI*` always, BASIC with `BASIC_SKY_PORT`.
+fn sky_dome_layers(map: Option<&nfs_formats::SkyMapBlock>) -> bool {
+    sky_is_multi(map) || (BASIC_SKY_PORT && map.is_some_and(|m| m.is_basic()))
+}
 /// Topology debug lines (colour per vertex, pulled slightly toward the camera).
 pub(crate) const TOPOLOGY_LINE_SHADER: &str = r#"
 struct Camera {
@@ -1147,8 +1251,13 @@ pub struct Renderer {
     sun_flare: crate::sun::SunFlareGpu,
     /// Sun point of the track's sky config (`Sky_SunPosition` 0x461090), scene axes.
     pub(crate) sun_position: Option<Vec3>,
+    /// `SunFlare_Init` 0x460780 `+0x140` (`Scene::sun_shown`).
+    sun_shown: bool,
     /// `Render/flare.dat` records of the loaded car scene.
     flare: Option<nfs_formats::FlareData>,
+    /// The track's sky FSH (directory names, images) that 0x452120 searches for flare
+    /// textures before the `common.fsh` registry.
+    sky_fsh: (Vec<u32>, Vec<nfs_assets::Texture>),
     car_glares: Vec<nfs_assets::CarGlare>,
     /// Needle calibration of the car's `nfs5.car` record (`docs/re/cockpit.md`).
     cockpit_gauges: nfs_assets::cockpit::Gauges,
@@ -1772,6 +1881,8 @@ impl Renderer {
                 scene.sky_map.as_ref(),
                 &scene.sky_layers_b,
                 scene.sky_map_b.as_ref(),
+                &scene.sky_clouds,
+                scene.sky_layer_blends,
             )
         });
 
@@ -2339,7 +2450,9 @@ impl Renderer {
             car_light_inputs: std::cell::Cell::new(None),
             sun_flare,
             sun_position: scene.sun_position.map(Vec3::from),
+            sun_shown: scene.sun_shown,
             flare: None,
+            sky_fsh: (scene.sky_fsh_names.clone(), scene.sky_fsh_textures.clone()),
             car_glares: Vec::new(),
             cockpit_gauges: Default::default(),
             player_lights: Default::default(),
@@ -3049,21 +3162,30 @@ impl Renderer {
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&static_uniform));
 
         // Update sky camera if present
+        if let (Some(sky), false) = (&mut self.sky, self.mirror_pass) {
+            let eye = nfs_assets::physics::original_adapter::to_original(self.camera.eye());
+            sky.anim.frame(animation_seconds(), eye, self.weather.region_b, &mut self.game_random);
+        }
         if let Some(sky) = &self.sky {
             let sky_vp = self.camera.sky_view_projection(self.width, self.height);
             let mut sky_uniform = sky.uniform;
             sky_uniform.view_projection = sky_vp.to_cols_array_2d();
-            let t = animation_seconds();
-            sky_uniform.drift = sky.drift.map(|v| ((f64::from(v) * t).rem_euclid(1.0)) as f32);
+            sky.anim.fill(&mut sky_uniform);
             let f = (self.camera.target() - self.camera.eye()).normalize_or(Vec3::NEG_Z);
             sky_uniform.forward = [f.x, f.y, f.z, 0.0];
+            let aspect = self.width as f32 / self.height.max(1) as f32;
+            let vfov = self.camera.fov_near(aspect).0;
+            let hfov = (2.0 * ((vfov * 0.5).tan() * aspect).atan()).to_degrees();
+            (sky_uniform.cull, sky_uniform.cull2) = sky_cull(f, hfov, sky.basic);
             let w = &self.weather;
             sky_uniform.blend = [w.region_b, 0.0, 0.0, 0.0];
-            if w.sky_fog_density > 0.0 {
+            // Sky fog and the clear colour are not recorded (A281, A317): feature only.
+            let original_sky = cfg!(feature = "experimental-original-port");
+            if original_sky && w.sky_fog_density > 0.0 {
                 let [r, g, b] = argb_unit(w.sky_fog_color);
                 sky_uniform.fog = [r, g, b, w.sky_fog_density];
             }
-            if let (Some(sw), Some(t)) = (&self.sky_weather, &self.original_ai_track) {
+            if let (true, Some(sw), Some(t)) = (original_sky, &self.sky_weather, &self.original_ai_track) {
                 // 0x459950: the record of the sky detail level (highest present); 0x459a70.
                 let rec = sw.clear_record(3);
                 let rgb = if rec.use_fog_color {
@@ -3624,7 +3746,7 @@ impl Renderer {
         let (Some(sun), Some(flare)) = (self.sun_position, &self.flare) else {
             return false;
         };
-        if self.sky.is_none() || self.fe_room.is_some() || !crate::sun::sun_shown(sun) {
+        if self.sky.is_none() || self.fe_room.is_some() || !self.sun_shown {
             return false;
         }
         let (w, h) = (self.width as f32, self.height as f32);
@@ -7641,7 +7763,9 @@ impl Renderer {
         self.headlight_extent = scene.car_headlight_extent;
         self.player_lights = nfs_assets::lights::LightGroups::with_headlight_extent(self.headlight_extent);
         self.ai_lights.clear();
-        self.flare = scene.flare.clone();
+        // `FlareDb_ResolveTextures` 0x452120 (recorded): sky pack first, then `common.fsh`.
+        let sky_names = (!self.sky_fsh.0.is_empty()).then_some(&self.sky_fsh.0[..]);
+        let resolved = scene.flare.as_ref().map(|f| f.resolve_textures(sky_names, &scene.flare_registry));
         // Reflection texture slots SPC1..SPC3 of `Car_Load` 0x441a10, side by side.
         if let Some((width, height, rgba)) = specular_atlas(&scene.effect_textures) {
             let view = upload_texture(&self.device, &self.queue, width, height, &rgba);
@@ -7666,6 +7790,15 @@ impl Renderer {
         );
         self.effects
             .set_textures(&self.device, &self.queue, &scene.effect_textures);
+        self.flare = resolved.map(|(flare, sky_entries)| {
+            for entry in sky_entries {
+                if let Some(texture) = self.sky_fsh.1.get(entry) {
+                    let key = format!("sky:{}", texture.name);
+                    self.effects.add_texture(&self.device, &self.queue, key, texture);
+                }
+            }
+            flare
+        });
 
         self.configure_sim_for_model(car_name);
         if let Some(mut sim) = self.sim_car.take() {
@@ -8314,7 +8447,8 @@ struct SkyUniform {
     dome: [f32; 4],
     /// Dome scale, dome present (1/0), layer 0 `1/x scale`, `1/y scale` (0 = no layer).
     dome2: [f32; 4],
-    /// Layer 1 `1/x scale`, `1/y scale` (0 = no layer), 0, 0.
+    /// Layer 1 `1/x scale`, `1/y scale` (0 = no layer); 1 when the layers are `MULTI*`
+    /// (maps are dome vertex colours times the cloud textures), 0.
     dome3: [f32; 4],
     /// Texture offsets of the two layers (u0, v0, u1, v1), wind drift (A194).
     drift: [f32; 4],
@@ -8329,28 +8463,30 @@ struct SkyUniform {
     /// Sky-map blend A → B of the weather keys (`0x45a350`; texels `0x45e160`, scales
     /// `0x45f0a0`), 0, 0, 0.
     blend: [f32; 4],
+    /// Wedge planes of the layer draw's cell cull (`nfs_formats::sky_cull_planes`, 0x45aaf0).
+    cull: [f32; 4],
+    /// Cull the cells other than the centre (1/0), the centre cell (1/0)
+    /// (`nfs_formats::sky_cell_tested`, 0x45bd40), 0, 0.
+    cull2: [f32; 4],
+    /// `MULTI*` layer 0 and 1 `1 / scale` of the animated UV grid (`SkyAnim`, used when
+    /// `blend.y = 1`).
+    uv_inv: [f32; 4],
+    /// Warp offsets of the 256 grid vertices (`SkyGridAnim::warp`), two per entry.
+    warp: [[f32; 4]; 128],
 }
 
-/// Wind drift of the sky-map layers in UV per second: `FUN_0045f1b0` stores
-/// `(sin, cos)(-direction / 360 turns) * speed * 0.00025` and `FUN_0045ed40` adds it times the
-/// elapsed ticks to the layer offset, wrapped to 0..1, which `FUN_0045ec40` adds to every vertex
-/// UV `index / scale`. The engine spreads the texture over 15 cells (A195), so the offset is
-/// divided by 15 too to keep the original speed over the dome; 128 ticks/s is a Hypothesis
-/// (A194).
-fn sky_drift_velocity(map: Option<&nfs_formats::SkyMapBlock>) -> [f32; 4] {
-    if !cfg!(feature = "experimental-original-port") {
-        return [0.0; 4];
-    }
-    let mut v = [0.0; 4];
-    if let Some(m) = map {
-        for k in 0..2 {
-            let turns = -m.wind_direction[k] / 360.0 * std::f32::consts::TAU;
-            let step = m.wind_speed[k] * 0.00025 * 128.0 / 15.0;
-            v[2 * k] = turns.sin() * step;
-            v[2 * k + 1] = turns.cos() * step;
-        }
-    }
-    v
+/// The cell cull of the `MULTI*` layer draw for this camera (recorded, `replay-sky-draw.py`):
+/// planes from the view direction (original axes: scene z negated) and the horizontal half
+/// field of view, and which cells the nearly level camera tests. `basic`: the BASIC render
+/// 0x45b380 rule (`sky_basic_cell_tested`).
+fn sky_cull(forward: Vec3, hfov_deg: f32, basic: bool) -> ([f32; 4], [f32; 4]) {
+    let f = [forward.x, forward.y, -forward.z];
+    let planes = nfs_formats::sky_cull_planes(f, hfov_deg * 0.5);
+    let tested = |cell| {
+        if basic { nfs_formats::sky_basic_cell_tested(cell, f[1]) } else { nfs_formats::sky_cell_tested(cell, f[1]) }
+    };
+    let on = |cell| if tested(cell) { 1.0 } else { 0.0 };
+    (planes, [on(0), on(4), 0.0, 0.0])
 }
 
 impl SkyUniform {
@@ -8365,6 +8501,7 @@ impl SkyUniform {
         layers: [bool; 2],
         map_b: Option<&nfs_formats::SkyMapBlock>,
         layers_b: [bool; 2],
+        blends: [bool; 2],
     ) -> Self {
         let pixel = |column: usize, row: usize| -> [f32; 4] {
             let Some(t) = hzcl.filter(|t| t.width == 16 && t.height >= 2 && t.rgba.len() >= 16 * 2 * 4)
@@ -8388,11 +8525,17 @@ impl SkyUniform {
             // Without the txt the layers repeat once per cell.
             let inv = |scale: f32| if scale > 0.0 { 1.0 / scale } else { 0.0 };
             let (x, y) = map.map_or(([1.0; 3], [1.0; 3]), |m| (m.x_scale, m.y_scale));
-            let on = |k: usize| if layers[k] { (inv(x[k]), inv(y[k])) } else { (0.0, 0.0) };
+            let multi = sky_dome_layers(map);
+            // MULTI*: the original draws as many layers as there are cloud textures that are not
+            // `none` (`SkyMapBlock::drawn_layers`, recorded); BASIC on the dome: one.
+            let drawn = if multi { map.map_or(2, |m| m.drawn_layers()) } else { 2 };
+            let on = |k: usize| if layers[k] && k < drawn { (inv(x[k]), inv(y[k])) } else { (0.0, 0.0) };
             let (l0, l1) = (on(0), on(1));
             u.dome = [d.angle, d.size, d.curvature, d.height];
             u.dome2 = [d.scale, 1.0, l0.0, l0.1];
-            u.dome3 = [l1.0, l1.1, 0.0, 0.0];
+            // dome3.w: material blending of layer 0 (bit 0) and 1 (bit 1), `sky_layer_blends`.
+            let bits = f32::from(u8::from(blends[0]) | (u8::from(blends[1]) << 1));
+            u.dome3 = [l1.0, l1.1, if multi { 1.0 } else { 0.0 }, bits];
             if let Some(b) = map_b {
                 let on_b = |k: usize| {
                     if layers[k] && layers_b[k] { (inv(b.x_scale[k]), inv(b.y_scale[k])) } else { (0.0, 0.0) }
@@ -8474,10 +8617,12 @@ fn create_sky_state(
     map: Option<&nfs_formats::SkyMapBlock>,
     layers_b: &[Option<nfs_assets::SkyTexture>; 2],
     map_b: Option<&nfs_formats::SkyMapBlock>,
+    clouds: &[Option<nfs_assets::SkyTexture>; 2],
+    blends: [bool; 2],
 ) -> SkyState {
     let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("sky shader"),
-        source: wgpu::ShaderSource::Wgsl(SKY_SHADER.into()),
+        source: wgpu::ShaderSource::Wgsl(sky_shader_wgsl(map)),
     });
 
     let sky_camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -8518,6 +8663,8 @@ fn create_sky_state(
             sky_layer_entry(4),
             sky_layer_entry(6),
             sky_layer_entry(7),
+            sky_layer_entry(8),
+            sky_layer_entry(9),
             wgpu::BindGroupLayoutEntry {
                 binding: 5,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -8582,6 +8729,7 @@ fn create_sky_state(
         [layers[0].is_some(), layers[1].is_some()],
         map_b,
         [layers_b[0].is_some(), layers_b[1].is_some()],
+        blends,
     );
     let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("sky camera"),
@@ -8630,6 +8778,17 @@ fn create_sky_state(
             _ => upload_texture(device, queue, 1, 1, &[0; 4]),
         })
         .collect();
+    // Cloud textures of the MULTI* layers; `flat` (and a missing one) is the blank texture of
+    // the pack, white under the vertex colours.
+    let cloud_views: Vec<wgpu::TextureView> = clouds
+        .iter()
+        .map(|layer| match layer {
+            Some(t) if t.rgba.len() as u64 == u64::from(t.width) * u64::from(t.height) * 4 => {
+                upload_texture_mipmapped(device, queue, t.width, t.height, &t.rgba)
+            }
+            _ => upload_texture(device, queue, 1, 1, &[255; 4]),
+        })
+        .collect();
     let layer_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("sky layer sampler"),
         address_mode_u: wgpu::AddressMode::Repeat,
@@ -8675,6 +8834,14 @@ fn create_sky_state(
                 binding: 7,
                 resource: wgpu::BindingResource::TextureView(&layer_b_views[1]),
             },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(&cloud_views[0]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(&cloud_views[1]),
+            },
         ],
     });
 
@@ -8700,7 +8867,8 @@ fn create_sky_state(
         camera_group,
         texture_group,
         uniform: sky_uniform,
-        drift: sky_drift_velocity(map),
+        anim: SkyAnim::new(map, dome),
+        basic: sky_dome_layers(map) && map.is_some_and(|m| m.is_basic()),
     }
 }
 
@@ -8798,6 +8966,88 @@ mod sim_loading_tests {
 #[cfg(test)]
 mod sky_tests {
     use super::*;
+
+    fn block(kind: &str, clouds: [&str; 3]) -> nfs_formats::SkyMapBlock {
+        nfs_formats::SkyMapBlock {
+            capability: "HIGH".into(),
+            kind: kind.into(),
+            maps: ["st1a".into(), "sc1a".into(), "none".into()],
+            alpha: String::new(),
+            x_scale: [1.0, 2.0, 0.0],
+            y_scale: [1.0, 2.0, 0.0],
+            move_ratio: 400.0,
+            wind_speed: [0.0, 2.0, 0.0],
+            wind_direction: [90.0, 40.0, 0.0],
+            warp_speed: 0.0,
+            warp_amount: 0.0,
+            clouds: clouds.map(String::from),
+            region_b: None,
+        }
+    }
+
+    #[test]
+    fn basic_sky_is_a_dome_layer() {
+        let mut basic = block("BASIC", ["flat", "none", "none"]);
+        basic.maps = ["st1a".into(), "none".into(), "none".into()];
+        assert!(BASIC_SKY_PORT && sky_dome_layers(Some(&basic)));
+        assert!(sky_dome_layers(Some(&block("MULTINORMAL", ["flat", "cc1a", "none"]))));
+        // BasicSky 0x45b380: a camera looking down tests every cell, MULTI* none.
+        let down = Vec3::new(0.0, -0.8, -0.6);
+        assert_eq!(sky_cull(down, 60.0, true).1[..2], [1.0, 1.0]);
+        assert_eq!(sky_cull(down, 60.0, false).1[..2], [0.0, 0.0]);
+        // forward.y 0.45: BASIC tests the outer cells only.
+        let up = Vec3::new(0.0, 0.45, -0.893);
+        assert_eq!(sky_cull(up, 60.0, true).1[..2], [1.0, 0.0]);
+    }
+
+    #[test]
+    fn multi_sky_uses_the_original_dome_in_every_build() {
+        let multi = block("MULTINORMAL", ["flat", "cc1a", "none"]);
+        let basic = block("BASIC", ["", "", ""]);
+        assert_eq!(sky_shader_source(Some(&multi)), SKY_SHADER);
+        // BASIC on the dome is recorded too.
+        assert_eq!(sky_shader_source(Some(&basic)), SKY_SHADER);
+        let expect_none = if cfg!(feature = "experimental-original-port") { SKY_SHADER } else { SKY_BASELINE_SHADER };
+        assert_eq!(sky_shader_source(None), expect_none);
+    }
+
+    #[test]
+    fn sky_anim_moves_the_cloud_layer_once_per_frame() {
+        // Alps-like: layer 1 wind 2 at 40 degrees, ratio 400 (camera offset).
+        let mut multi = block("MULTINORMAL", ["flat", "cc1a", "none"]);
+        multi.region_b = Some(Box::new(multi.clone()));
+        let dome = nfs_formats::SkyDome { angle: 0.0, size: 1000.0, curvature: 0.0002, height: 125.0, scale: 1.5 };
+        let mut anim = SkyAnim::new(Some(&multi), Some(&dome));
+        let mut random = nfs_assets::precipitation::GameRandom::default();
+        anim.frame(10.0, [0.0; 3], 0.0, &mut random);
+        // Frame 2 at 60 fps: the 64 Hz step advanced by 1 -> one tick of the wind step.
+        anim.frame(10.0 + 1.0 / 60.0, [0.0; 3], 0.0, &mut random);
+        let g = anim.grid.as_ref().unwrap();
+        let (step, moves) = nfs_formats::sky_wind_step(2.0, 40.0);
+        assert!(moves);
+        let one = nfs_formats::sky_drift_advance([0.0; 2], step, 1);
+        assert_eq!(g.drift[1], nfs_formats::sky_drift_advance(one, step, 1));
+        assert_eq!(g.drift[0], [0.0; 2], "the map layer has no wind");
+        let mut u = SkyUniform::zeroed();
+        anim.fill(&mut u);
+        assert_eq!(u.blend[1], 1.0);
+        assert_eq!(u.uv_inv, [1.0, 1.0, 0.5, 0.5]);
+    }
+
+    #[test]
+    fn multi_sky_draws_one_layer_per_cloud_texture_with_its_blending() {
+        let horizon = default_sky_horizon();
+        let dome = nfs_formats::SkyDome { angle: 0.62, size: 1500.0, curvature: 0.0002, height: 44.4, scale: 0.236 };
+        let one = block("MULTINORMAL", ["flat", "none", "none"]);
+        let u = SkyUniform::new(Mat4::IDENTITY, &horizon, None, Some(&dome), Some(&one), [true, true], None, [false; 2], [false, true]);
+        // Layer 1 has a map but no cloud texture: not drawn (`drawn_layers` = 1).
+        assert_eq!((u.dome2[2], u.dome3[0]), (1.0, 0.0));
+        assert_eq!((u.dome3[2], u.dome3[3]), (1.0, 2.0));
+        let two = block("MULTINORMAL", ["flat", "cc1a", "none"]);
+        let u = SkyUniform::new(Mat4::IDENTITY, &horizon, None, Some(&dome), Some(&two), [true, true], None, [false; 2], [true, true]);
+        assert_eq!((u.dome2[2], u.dome3[0], u.dome3[1]), (1.0, 0.5, 0.5));
+        assert_eq!(u.dome3[3], 3.0);
+    }
 
     fn drive_camera(target: Vec3) -> Camera {
         let mut cam = Camera::new([[-1.0; 3], [1.0; 3]]);

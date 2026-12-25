@@ -13,11 +13,6 @@ pub const SUN_TAG: &str = "suna";
 pub const FLARE_SPRITES: usize = 13;
 /// `Flare_DrawSprite` skips everything below this intensity.
 pub const MIN_INTENSITY: f32 = 0.05;
-/// `SunFlare_Init` 0x460780: the sun counts as overhead (no sprite, no flare) when both
-/// `Sky/<track>.bin` offsets `+0xcdc`, `+0xce0` are within ±0.02. Then the sun is at
-/// x = z = 0; the shipped tracks with a sun have offsets of 26 or more, so the
-/// horizontal distance of the sun point decides it here.
-pub const OVERHEAD_HORIZONTAL: f32 = 1e-3;
 /// Far plane of the sky camera (`SkyManager_Draw` 0x45d4f0: near/far 0.15/700);
 /// `Sun_Draw` needs the projected sun in front of it (`z < 1`).
 pub const SKY_FAR: f32 = 700.0;
@@ -64,8 +59,9 @@ pub fn record_sprites(
         let Some(texture) = &record.textures[pass] else {
             continue;
         };
-        // Keep the original name: draw_sun/draw_flare skip missing texture groups,
-        // as FlareDb_ResolveTextures (0x452120) does; no substitute lens artwork.
+        // The renderer passes records resolved by `FlareData::resolve_textures` (0x452120,
+        // recorded): a texture found nowhere is `None` and draws nothing, no substitute lens
+        // artwork; draw_sun/draw_flare also skip names without an uploaded texture.
         let argb = record.colors[pass];
         let mut alpha = (argb >> 24) as f32 / 255.0;
         if intensity < 1.0 {
@@ -96,11 +92,6 @@ pub fn record_sprites(
         });
     }
     out
-}
-
-/// Whether the track has a sun to draw (`SunFlare_Init` 0x460780 `+0x140`).
-pub fn sun_shown(sun: Vec3) -> bool {
-    Vec3::new(sun.x, 0.0, sun.z).length() > OVERHEAD_HORIZONTAL
 }
 
 /// `Sun_Draw` 0x460290: the sun point (sky camera at the origin, rotation only) on
@@ -496,6 +487,7 @@ mod tests {
         FlareRecord {
             tag: tag.into(),
             textures: textures.map(|t| t.map(String::from)),
+            texture_tags: [0; 2],
             colors,
             sizes,
             flags: FLARE_FLAG_ROTATE,
@@ -579,7 +571,5 @@ mod tests {
         assert!(sun_screen(Vec3::new(0.0, 20.0, -100.0), vp, 640.0, 480.0).unwrap()[1] < 240.0);
         assert!(sun_screen(Vec3::new(0.0, 0.0, 100.0), vp, 640.0, 480.0).is_none());
         assert!(sun_screen(Vec3::new(500.0, 0.0, -10.0), vp, 640.0, 480.0).is_none());
-        assert!(!sun_shown(Vec3::new(0.0, 44.0, 0.0)));
-        assert!(sun_shown(Vec3::new(134.6, 96.3, -280.6)));
     }
 }

@@ -2424,6 +2424,18 @@ function findTrackFilesFromCatalog(target, specificScn = null, reverse = false) 
       matching.push(relPath);
     }
   }
+  // Sky/default.bin and Sky/default.fsh stand in for a missing Sky/<track>.* (0x459660, 0x45dbd0;
+  // the wasm uses them only with experimental-original-port).
+  for (const ext of ["bin", "fsh"]) {
+    const isSky = (p, stem) => {
+      const full = p.replace(/\\/g, "/").toLowerCase();
+      return full.includes("/sky/") && !full.includes("/sky new/") && full.endsWith(`/${stem}.${ext}`);
+    };
+    if (!matching.some((p) => isSky(p, targetLower))) {
+      const fallback = localGameFiles.find((p) => isSky(p, "default"));
+      if (fallback) matching.push(fallback);
+    }
+  }
   return matching;
 }
 

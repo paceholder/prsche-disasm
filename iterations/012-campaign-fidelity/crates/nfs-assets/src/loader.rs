@@ -218,6 +218,15 @@ fn flare_data(files: &AssetFiles) -> Result<Option<nfs_formats::FlareData>, Stri
     }))
 }
 
+/// Directory of `Render/common.fsh`, the registry `[0x613e04]` that 0x448b10 fills and
+/// `FlareDb_ResolveTextures` 0x452120 searches after the track sky pack. Absent file: empty.
+fn flare_registry(files: &AssetFiles) -> Result<Vec<u32>, String> {
+    match find(files, "common.fsh") {
+        Ok(data) => nfs_formats::fsh_directory_names(data).map_err(|e| format!("common.fsh: {e}")),
+        Err(_) => Ok(Vec::new()),
+    }
+}
+
 /// Glare and shadow textures of `Render/common.fsh` (`R3DCar_DrawGlare` 0x43cdd0 and
 /// `R3DCar_DrawShadow` 0x43b820 look them up by FSH name). Absent file: no effects.
 fn effect_textures(files: &AssetFiles) -> Result<Vec<Texture>, String> {
@@ -926,9 +935,15 @@ pub fn load(files: &AssetFiles, car: &str, style_index: u32) -> Result<Scene, St
         sky_map: None,
         sky_map_b: None,
         sky_layers_b: [None, None],
+        sky_clouds: [None, None],
+        sky_layer_blends: [false, true],
         sky_weather: None,
         sun_position: None,
+        sun_shown: false,
         flare: flare_data(files)?,
+        flare_registry: flare_registry(files)?,
+        sky_fsh_names: Vec::new(),
+        sky_fsh_textures: Vec::new(),
         env_textures: Vec::new(),
         env_sections: Vec::new(),
         topology: None,

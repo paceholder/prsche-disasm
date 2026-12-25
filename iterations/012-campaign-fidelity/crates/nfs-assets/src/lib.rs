@@ -479,14 +479,31 @@ pub struct Scene {
     pub sky_map_b: Option<nfs_formats::SkyMapBlock>,
     /// Region B sky map and cloud map images (`sky_layers[0..2]` are region A).
     pub sky_layers_b: [Option<SkyTexture>; 2],
+    /// Cloud textures of the two `MULTI*` layers (`cc1a` ...; `None` for `flat`, `none` or a
+    /// name missing from the pack): the textures the vertex-coloured maps modulate.
+    pub sky_clouds: [Option<SkyTexture>; 2],
+    /// Material blending of the two `MULTI*` layers (`nfs_formats::sky_layer_blends`, recorded):
+    /// off for `flat` and for an opaque map under a cloud without alpha; on = SRCALPHA,
+    /// INVSRCALPHA over what is below.
+    pub sky_layer_blends: [bool; 2],
     /// Weather keys of `Sky/<track>.bin` (fog, rain, snow, sky blend per track node).
     pub sky_weather: Option<nfs_formats::SkyWeather>,
     /// Sun position of `Sky/<track>.bin` in scene coordinates (`Sky_SunPosition`
     /// 0x461090); its direction lights the cars.
     pub sun_position: Option<[f32; 3]>,
+    /// Whether the sun sprite and flare are drawn (`SunFlare_Init` 0x460780 `+0x140`,
+    /// `nfs_formats::SkySun::shown`, recorded).
+    pub sun_shown: bool,
     /// Sun sprite and lens flare records of `Render/flare.dat` and `flarepos.dat`
     /// (`SunFlare_Init` 0x460780), loaded with a car.
     pub flare: Option<nfs_formats::FlareData>,
+    /// Directory names of `Render/common.fsh` (little-endian u32): the texture registry
+    /// `[0x613e04]` (0x448b10) where 0x452120 looks flare textures up after the sky pack.
+    pub flare_registry: Vec<u32>,
+    /// Directory names of the track's sky FSH (`Sky/<track>.fsh`), searched first by 0x452120.
+    pub sky_fsh_names: Vec<u32>,
+    /// The images of that pack in directory order, raw names (for flare textures found there).
+    pub sky_fsh_textures: Vec<Texture>,
     /// Environment textures of `<track>.env` (raw FSH names), drawn on cars by the
     /// planar sky-map layer (`R3DSkyMapTextureLayer` 0x445b10) per `.map` section.
     pub env_textures: Vec<Texture>,
@@ -589,9 +606,15 @@ impl Default for Scene {
             sky_map: None,
             sky_map_b: None,
             sky_layers_b: [None, None],
+            sky_clouds: [None, None],
+            sky_layer_blends: [false, true],
             sky_weather: None,
             sun_position: None,
+            sun_shown: false,
             flare: None,
+            flare_registry: Vec::new(),
+            sky_fsh_names: Vec::new(),
+            sky_fsh_textures: Vec::new(),
             env_textures: Vec::new(),
             env_sections: Vec::new(),
             topology: None,

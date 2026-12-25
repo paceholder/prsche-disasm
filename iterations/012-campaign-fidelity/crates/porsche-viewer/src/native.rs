@@ -786,9 +786,11 @@ fn read_track_dir_recursive(
             {
                 true
             } else if in_sky_dir {
-                // Inside Sky/: the track's sky textures (.fsh) and sky config (.bin, sun)
+                // Inside Sky/: the track's sky textures (.fsh) and sky config (.bin, sun), and
+                // `default.*`, the fallback of 0x459660 / 0x45dbd0 when the track has none
+                // (used only with `experimental-original-port`).
                 matches!(extension.as_deref(), Some("fsh") | Some("bin"))
-                    && stem.eq_ignore_ascii_case(track)
+                    && (stem.eq_ignore_ascii_case(track) || stem.eq_ignore_ascii_case("default"))
             } else if extension.as_deref() == Some("scn") {
                 // .scn files use <track>_st<N>.scn naming — match by prefix
                 stem.to_ascii_lowercase()
