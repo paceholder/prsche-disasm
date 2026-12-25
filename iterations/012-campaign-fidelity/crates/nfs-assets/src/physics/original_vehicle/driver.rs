@@ -9,7 +9,8 @@
 
 use super::car::{Axes, OriginalCar};
 use super::ground::{GroundAdapter, GroundQuery};
-use super::sim::{derive, CarSpecs, Tuning, SIM_FILE_SIZE};
+use super::car::{car_race_init_parts, DamagePart};
+use super::sim::{derive_with_parts, CarSpecs, RacePart, Tuning, SIM_FILE_SIZE};
 use super::step::{scheduler_step, update_world_points, StepQueue};
 use crate::physics::original_contact::PreparedContactState;
 use crate::physics::original_lcg::OriginalLcg;
@@ -343,6 +344,14 @@ pub struct OriginalVehicle {
     pub half_extents: [f32; 3],
     /// Front-end choices that reach the car (transmission, damage).
     pub setup: CarSetup,
+    /// The installed part slots (`car+0x768`, empty without parts) the car starts every
+    /// race with: [`Self::restart`] puts them into `car.parts_768` and runs the part slice of
+    /// `Car_RaceInit` with [`Self::start_zones_c8`] / [`Self::start_wear_78`].
+    pub part_slots: Vec<DamagePart>,
+    /// `.DAMAGEZONES` `res+0xc8` and `.PARTDAMAGE` `res+0x78`: zero in a Quick Race
+    /// (`FE_WriteCarConfig` 0x4eeda0 zeroes them for game types 0..3 and 9).
+    pub start_zones_c8: [f32; 10],
+    pub start_wear_78: [f32; 20],
 }
 
 /// The front-end settings the car consumes in a Quick Race. `FE_WriteCarConfig 0x4eeda0` writes
@@ -462,6 +471,21 @@ impl OriginalVehicle {
         wheel_points: [[f32; 3]; 4],
         setup: CarSetup,
     ) -> Result<Self, String> {
+        Self::from_sim_with_parts(raw_sim, model, half_extents, wheel_points, setup, &[])
+    }
+
+    /// [`Self::from_sim_with`] with the car's part slots (`car+0x768`, from
+    /// `sim::load_part_records`): the carSpecs come from `sim::derive_with_parts`
+    /// (`Sim_DeriveFields` 0x49cb50 with its part block) and the damage helpers see the
+    /// parts. Wear and start zones are zero (Quick Race).
+    pub fn from_sim_with_parts(
+        raw_sim: &[u8],
+        model: &str,
+        half_extents: [f32; 3],
+        wheel_points: [[f32; 3]; 4],
+        setup: CarSetup,
+        parts: &[RacePart],
+    ) -> Result<Self, String> {
         if raw_sim.len() < SIM_FILE_SIZE {
             return Err(format!(
                 "SIM is {} bytes, need {SIM_FILE_SIZE}",
@@ -470,12 +494,14 @@ impl OriginalVehicle {
         }
         let mut tuning = Tuning::quick_race(model);
         tuning.flag_c = i32::from(!setup.manual_box);
-        let specs = derive(&raw_sim[..SIM_FILE_SIZE], &tuning);
+        let (specs, _mu_ratio_10d8) = derive_with_parts(&raw_sim[..SIM_FILE_SIZE], &tuning, parts);
         if !specs_usable(&specs) {
             return Err("SIM is not usable for the original model".into());
         }
         let mut v = Self::from_specs(specs, half_extents, wheel_points);
+        v.part_slots = parts.iter().map(RacePart::damage_part).collect();
         v.set_setup(setup);
+        v.restart();
         Ok(v)
     }
 
@@ -506,6 +532,9 @@ impl OriginalVehicle {
             clock: StepClock::default(),
             half_extents,
             setup: CarSetup::default(),
+            part_slots: Vec::new(),
+            start_zones_c8: [0.0; 10],
+            start_wear_78: [0.0; 20],
         };
         v.car.body_points_8c = wheel_points.to_vec();
         v.restart();
@@ -534,6 +563,13 @@ impl OriginalVehicle {
         // the AI racers (res+8 bits 0/1), so `Car_BuildGroundFrame` builds the
         // full frame and `0x417190` gives `+0x78 = 0`.
         car.flags_52c = 1;
+        // Car_RaceInit 0x410730 (0x41083a..0x410890, recorded): zones from `.DAMAGEZONES`,
+        // the slots' wear from `.PARTDAMAGE`, then Car_PartWearApply(car, 1).
+        car.parts_768 = self.part_slots.clone();
+        if !car.parts_768.is_empty() {
+            car.parts_768.resize(20, DamagePart::default());
+        }
+        car.damage_4e4 = car_race_init_parts(&self.start_zones_c8, &self.start_wear_78, &mut car.parts_768);
         update_world_points(&mut car);
         self.car = car;
         self.apply_setup();
@@ -585,6 +621,7 @@ impl OriginalVehicle {
         car.alt_base_400 = old.alt_base_400;
         car.track = old.track;
         car.damage_4e4 = old.damage_4e4;
+        car.parts_768 = old.parts_768.clone();
         car.player_520 = old.player_520;
         car.flags_52c = old.flags_52c;
         car.flags_52d = old.flags_52d;

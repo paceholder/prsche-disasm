@@ -23,7 +23,7 @@ pub mod used;
 
 
 pub use catalogue::{CarCatalogue, CarRecord, PartRecord, PartsCatalogue};
-pub use garage::{dealer_price, BuyRefusal, CarLists, Garage, OwnedCar};
+pub use garage::{dealer_price, BuyRefusal, CarLists, Garage, OwnedCar, RaceCarConfig};
 pub use progression::{ApplyOutcome, CarResult, LaunchRefusal, RaceKind, RaceResults};
 pub use trn::{RaceInfo, TournamentInfo, TournamentTable};
 

@@ -1144,6 +1144,9 @@ pub struct Renderer {
     /// The loaded `.sim` bytes and model name (`res+0x2a8`), to rebuild the
     /// original car when the car model changes.
     original_sim: Option<(Vec<u8>, String)>,
+    /// The car's installed part slots (`car+0x768`): the stock parts of its catalogue record
+    /// (`set_car_parts`); `None` derives the car without parts.
+    original_parts: Option<Vec<nfs_assets::physics::original_vehicle::RacePart>>,
     /// The original AI's track graph and racing line (from the scene), the player
     /// car's `.ais`, and the AI cars on the original model (`original_ai_view`).
     original_ai_track: Option<nfs_assets::race::original_ai::field::OriginalAiTrack>,
@@ -2401,6 +2404,7 @@ impl Renderer {
             proto_prev_car: None,
             drawn_ai: Vec::new(),
             original_sim: None,
+            original_parts: None,
             original_ai_track: scene.ai_track.clone(),
             original_ais: None,
             original_ai: None,
@@ -6943,12 +6947,13 @@ impl Renderer {
             return;
         };
         let (_, half) = self.collision_box_or_fallback();
-        self.original_vehicle = OriginalVehicle::from_sim_with(
+        self.original_vehicle = OriginalVehicle::from_sim_with_parts(
             bytes,
             model,
             half,
             self.original_wheel_points(),
             self.car_setup,
+            self.original_parts.as_deref().unwrap_or(&[]),
         )
         .ok();
         let body = self.original_body_points();
@@ -7461,6 +7466,8 @@ impl Renderer {
             .unwrap_or("default");
         let model = nfs_assets::physics::original_vehicle::driver::model_for_sim(stem);
         self.original_sim = Some((bytes.to_vec(), model.to_string()));
+        // A new `.sim`: its parts follow (`set_car_parts`), none until then.
+        self.original_parts = None;
         self.rebuild_original_vehicle();
         // The original model is the default whenever a `.sim` is loaded (O switches to the
         // prototype for comparison).
@@ -7475,6 +7482,36 @@ impl Renderer {
             ai.performance = self.ai_performance;
         }
         Ok(())
+    }
+
+    /// Installs the stock parts of catalogue record `record` (`FEData/Data/nfs5.car` index,
+    /// the Quick Race car) on the original car, as the original does in every game type: the
+    /// front end builds the car object (`OwnedCar_Construct` 0x4ee3b0, stock parts in
+    /// `Part_Less` order), `FE_WriteCarConfig` 0x4eeda0 passes the first 20 ids (wear and zones
+    /// zero in a Quick Race) and the race loads them (`Car_LoadPartRecords` 0x49c4c0) before
+    /// `Sim_DeriveFields` 0x49cb50 applies them. All links recorded. Call after
+    /// [`Self::set_car_sim`]; the AI opponents drive a copy of the player's car (A40), so they get
+    /// the same parts. Returns the number of filled slots.
+    pub fn set_car_parts(&mut self, catalogue: &[u8], parts_table: &[u8], record: usize) -> Result<usize, String> {
+        use nfs_game::career::{CarCatalogue, OwnedCar, PartsCatalogue};
+        let cars = CarCatalogue::from_bytes(catalogue);
+        let rec = cars.records.get(record).ok_or_else(|| format!("no catalogue record {record}"))?;
+        let parts = PartsCatalogue::from_bytes(parts_table);
+        // Game type 0 (Quick Race): ids only, wear and zones zero.
+        let config = OwnedCar::new(rec, [0; 6], &parts, false).race_config(0);
+        let loaded = nfs_assets::physics::original_vehicle::load_part_records(&config.part_index, parts_table);
+        let filled = loaded.ids_bf8.iter().filter(|&&id| id != 0).count();
+        self.original_parts = Some(loaded.slots);
+        self.rebuild_original_vehicle();
+        self.rebuild_original_ai();
+        Ok(filled)
+    }
+
+    /// The number of installed part slots of the original car (0 without parts).
+    pub fn original_part_count(&self) -> usize {
+        self.original_vehicle
+            .as_ref()
+            .map_or(0, |v| v.part_slots.iter().filter(|p| p.kind_26 != 0).count())
     }
 
     fn apply_car_render_wheels_to_sim(
@@ -7916,8 +7953,9 @@ impl Renderer {
             self.sim_car = Some(sim);
             self.sim_telemetry = None;
         }
-        // A new car: its `.sim` follows (`set_car_sim`).
+        // A new car: its `.sim` and parts follow (`set_car_sim`, `set_car_parts`).
         self.original_sim = None;
+        self.original_parts = None;
         self.original_vehicle = None;
         Ok(())
     }

@@ -10,10 +10,13 @@
 //!
 //! Field meanings: `docs/re/vehicle.md` section 5 in the workspace root.
 //!
-//! Not ported: the part modifiers (`car+0x768`, 20 records, kinds 1..9) and
-//! the damage they read; the port covers the default no-parts car. The car
-//! field `car+0x10d8` (mu after parts / mu before) is only used inside the
-//! function here (it is 1 without parts).
+//! Parts: [`load_part_records`] is `Car_LoadPartRecords` `0x49c4c0` (the 20
+//! slots `car+0x768` from the `.PARTINDEX` ids and the parts table, plus the
+//! `.GEOMCONFIG` overrides) and [`derive_with_parts`] runs the part block
+//! `0x49cd0d..0x49d20c` of `Sim_DeriveFields` on them (recorded,
+//! `tests/original_vehicle_parts.rs`). [`derive`] is the no-parts case. The
+//! car field `car+0x10d8` (mu after the parts / mu before) is returned by
+//! [`derive_with_parts`]; it is 1 without parts.
 //!
 //! The light-mode (`res+0x518`), cheat-string (`res+0x17c`), `res+0xc != 0`
 //! and non-default tuning branches are ported from the instructions but not
@@ -105,7 +108,7 @@ impl Tuning {
     /// The player's tuning in a Quick Race: the FE car record defaults (constructor 0x4eeba0,
     /// written by `FE_WriteCarConfig` 0x4eeda0 after fe.txt): tyre pressures 30.0 (fe.txt has
     /// 35.0), the rest as fe.txt, and the automatic box (`.TRANSMISSION` = 1 at `res+0xc`, so
-    /// no manual-box x1.05 drive factor). No parts in game type 0.
+    /// no manual-box x1.05 drive factor). The stock parts come separately: `derive_with_parts`.
     pub fn quick_race(model: &str) -> Self {
         const PRESSURE_30: i32 = 30 << 16;
         Self {
@@ -272,14 +275,161 @@ fn fx(v: i32) -> f64 {
 ///
 /// Panics unless `raw_sim` is 328 bytes.
 pub fn derive(raw_sim: &[u8], tuning: &Tuning) -> CarSpecs {
+    derive_with_parts(raw_sim, tuning, &[]).0
+}
+
+/// [`derive`] with the car's part slots (`car+0x768`, from [`load_part_records`]):
+/// the part block `0x49cd0d..0x49d20c` of `Sim_DeriveFields` runs on the slots in
+/// order (empty slots, kind 0, are skipped). Also returns `car+0x10d8`, the mu
+/// after the parts over the mu before (1 without parts).
+///
+/// Panics unless `raw_sim` is 328 bytes.
+pub fn derive_with_parts(raw_sim: &[u8], tuning: &Tuning, parts: &[RacePart]) -> (CarSpecs, f32) {
     assert_eq!(raw_sim.len(), SIM_FILE_SIZE, "a .sim file is 328 bytes");
     let mut s = Words([0; WORDS]);
     for (i, w) in raw_sim.as_chunks::<4>().0.iter().enumerate() {
         s.0[i] = u32::from_le_bytes(*w);
     }
     load_scaling(&mut s, tuning);
-    derive_fields(&mut s, tuning);
-    to_specs(&s)
+    let mu_ratio = derive_fields(&mut s, tuning, parts);
+    (to_specs(&s), mu_ratio)
+}
+
+/// Size of a parts table record (`nfs5.prt`, `Parts_tCarParts`).
+pub const PART_RECORD_SIZE: usize = 0x168;
+/// Part slots of a race car (`car+0x768`).
+pub const PART_SLOTS: usize = 20;
+
+/// One race part record (`Parts_tCarParts`, 0x168 bytes): a copy of the parts
+/// table record, as `Car_LoadPartRecords` `0x49c4c0` puts it into a slot.
+/// Field meanings: `docs/re/career-part-effects.md` section 3 in the workspace.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RacePart(pub [u8; PART_RECORD_SIZE]);
+
+impl std::fmt::Debug for RacePart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RacePart")
+            .field("id", &self.id())
+            .field("kind", &self.kind_26())
+            .field("name", &String::from_utf8_lossy(self.name_28()))
+            .finish()
+    }
+}
+
+impl RacePart {
+    /// The state `0x49c4c0` leaves in a slot without an id: kind `+0x26`, zone
+    /// mask `+0x48..+0x50`, wear `+0x164`, `+0x54`, `+0xc8`, `+0xea`, `+0xec`
+    /// and `+0xf0..+0x163` zero, `+0xc0 = +0xc4 = 1.0`. Bytes it does not reset
+    /// (the slot's earlier contents) are zero here.
+    pub fn empty() -> Self {
+        let mut b = [0u8; PART_RECORD_SIZE];
+        b[0xc0..0xc4].copy_from_slice(&1.0f32.to_le_bytes());
+        b[0xc4..0xc8].copy_from_slice(&1.0f32.to_le_bytes());
+        RacePart(b)
+    }
+
+    /// A record from its 0x168 bytes (e.g. a `nfs5.prt` record).
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        Some(RacePart(bytes.get(..PART_RECORD_SIZE)?.try_into().ok()?))
+    }
+
+    fn i16_at(&self, o: usize) -> i16 {
+        i16::from_le_bytes([self.0[o], self.0[o + 1]])
+    }
+    fn u32_at(&self, o: usize) -> u32 {
+        u32::from_le_bytes(self.0[o..o + 4].try_into().unwrap())
+    }
+    fn f32_at(&self, o: usize) -> f32 {
+        f32::from_bits(self.u32_at(o))
+    }
+
+    /// `+0x00` id.
+    pub fn id(&self) -> i16 {
+        self.i16_at(0)
+    }
+    /// `+0x26` kind (1 engine, 2 brakes, 3 gearbox, 4 springs, 5 shocks, 6 aero,
+    /// 7 body panels, 8 sway bars, 9 tyres, 10 body/rims/roof; 0 empty).
+    pub fn kind_26(&self) -> u16 {
+        self.i16_at(0x26) as u16
+    }
+    /// `+0x28` name (C string, 30 bytes).
+    pub fn name_28(&self) -> &[u8] {
+        let s = &self.0[0x28..0x46];
+        &s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())]
+    }
+    /// `+0x164` wear (`Car_RaceInit` `0x410730` sets it from `.PARTDAMAGE`).
+    pub fn wear_164(&self) -> f32 {
+        self.f32_at(0x164)
+    }
+    pub fn set_wear_164(&mut self, v: f32) {
+        self.0[0x164..0x168].copy_from_slice(&v.to_le_bytes());
+    }
+    /// The fields the damage helpers `0x4938a0..0x493bc0` read.
+    pub fn damage_part(&self) -> super::car::DamagePart {
+        super::car::DamagePart {
+            kind_26: self.kind_26(),
+            zone_mask_48: self.0[0x48..0x52].try_into().unwrap(),
+            condition_60: self.f32_at(0x60),
+            wear_164: self.wear_164(),
+        }
+    }
+}
+
+/// The part slots and the geometry overrides of a race car after
+/// `Car_LoadPartRecords` `0x49c4c0`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadedParts {
+    /// `car+0x768`: the 20 slots in `.PARTINDEX` order ([`RacePart::empty`]
+    /// for id 0).
+    pub slots: Vec<RacePart>,
+    /// `car+0xbf8`: the id of each filled slot (0 for the others).
+    pub ids_bf8: [i32; PART_SLOTS],
+    /// `res+0x32c` `.GEOMCONFIG`: 120 entries (`a·60 + b`), −1 = no override.
+    pub geometry_32c: [i32; 120],
+}
+
+/// `Car_LoadPartRecords` `0x49c4c0`: the 20 slots from the `.PARTINDEX` ids
+/// (`res+0x28`) and the parts table (`nfs5.prt`, `[0x628f84]`, linear search,
+/// the first record with the id). A filled slot is the table record copied
+/// whole; its geometry triples (`+0x8c` i16 count, `+0x8e` triples of i16
+/// `a, b, value`) set `.GEOMCONFIG[a·60 + b] = value`. An id missing from the
+/// table makes the original copy from NULL (crash); here the slot stays
+/// empty. A triple outside the 120 entries is ignored here (the original
+/// writes past the table).
+pub fn load_part_records(ids: &[i32; PART_SLOTS], table: &[u8]) -> LoadedParts {
+    let mut out = LoadedParts {
+        slots: vec![RacePart::empty(); PART_SLOTS],
+        ids_bf8: [0; PART_SLOTS],
+        geometry_32c: [-1; 120],
+    };
+    let records: Vec<&[u8]> = table.chunks_exact(PART_RECORD_SIZE).collect();
+    for (i, &id) in ids.iter().enumerate() {
+        if id == 0 {
+            continue;
+        }
+        let Some(rec) = records
+            .iter()
+            .find(|r| i32::from(i16::from_le_bytes([r[0], r[1]])) == id)
+            .and_then(|r| RacePart::from_bytes(r))
+        else {
+            continue;
+        };
+        out.ids_bf8[i] = i32::from(rec.id());
+        let n = rec.i16_at(0x8c);
+        for t in 0..n.max(0) as usize {
+            let o = 0x8e + 6 * t;
+            if o + 6 > PART_RECORD_SIZE {
+                break;
+            }
+            let (a, b, v) = (rec.i16_at(o), rec.i16_at(o + 2), rec.i16_at(o + 4));
+            let idx = i32::from(b) + i32::from(a) * 0x3c;
+            if (0..120).contains(&idx) {
+                out.geometry_32c[idx as usize] = i32::from(v);
+            }
+        }
+        out.slots[i] = rec;
+    }
+    out
 }
 
 /// `0x49c82f..0x49ca16`.
@@ -313,8 +463,8 @@ fn max_torque(s: &Words) -> f64 {
     m as f64
 }
 
-/// `0x49cb50`.
-fn derive_fields(s: &mut Words, t: &Tuning) {
+/// `0x49cb50`; returns `car+0x10d8`.
+fn derive_fields(s: &mut Words, t: &Tuning, parts: &[RacePart]) -> f32 {
     let model = t.model_2a8.as_str();
     let is = |name: &str| model.eq_ignore_ascii_case(name);
     s.set_i(
@@ -336,7 +486,11 @@ fn derive_fields(s: &mut Words, t: &Tuning) {
     if is("959") {
         s.0[0xf0 / 4] = W_959;
     }
-    // (Part modifiers 0x49cd0d..0x49d20c: not ported, no parts.)
+    if !(is("959") || is("928") || is("GT2") || is("GT3")) {
+        for part in parts.iter().take(PART_SLOTS) {
+            apply_part(s, part);
+        }
+    }
     let torque_max = max_torque(s);
     s.set(
         0x90,
@@ -344,6 +498,7 @@ fn derive_fields(s: &mut Words, t: &Tuning) {
     );
     // fst car+0x10d8, then the extended quotient goes on.
     let mu_ratio = s.x(0xf4) / mu_before as f64;
+    let mu_ratio_10d8 = mu_ratio as f32;
     s.set(0x140, s.x(0x140) / ((mu_ratio + 2.0) * c(K_THIRD)));
 
     // Downforce: the front factor stays on the x87 stack, the rear one is
@@ -455,6 +610,99 @@ fn derive_fields(s: &mut Words, t: &Tuning) {
     s.set(0x1b4, s.x(0x1b4) * 256.0);
     s.set(0x1b8, 1.0 / s.x(0x1b4));
     s.set(0x1bc, 1.0 / s.x(0xf4));
+    mu_ratio_10d8
+}
+
+const K_4: u32 = 0x4080_0000; // 0x5b2404
+const K_15: u32 = 0x4170_0000; // 0x5b243c
+const K_025: u32 = 0x3e80_0000; // 0x5b2468
+const K_1: u32 = 0x3f80_0000; // 0x5b24a8
+const K_3: u32 = 0x4040_0000; // 0x5b2600
+const K_11: u32 = 0x4130_0000; // 0x5b263c
+const K_05: u32 = 0x3f00_0000; // 0x5b23f0
+const K_0625: u32 = 0x3d80_0000; // 0x5b26a4
+const K_0005: u32 = 0x3ba3_d70a; // 0x5b3284, 0.005
+const K_12TH: u32 = 0x3daa_aaab; // 0x5b49b0, 0.083333336
+const K_067: u32 = 0x3f2b_851f; // 0x5b4a38, 0.67
+
+/// One slot of the part block `0x49cd1b..0x49d200` (x87 order of the
+/// instructions; names compared case-sensitively, whole string).
+fn apply_part(s: &mut Words, p: &RacePart) {
+    let kind = p.kind_26();
+    if kind == 0 {
+        return;
+    }
+    let r = p.f32_at(0xc0) as f64;
+    let q = p.f32_at(0xc4) as f64;
+    // All kinds: mass, then top speed / (p58·0.01 + 1).
+    s.set(0x40, p.f32_at(0x54) as f64 + s.x(0x40));
+    s.set(0x90, s.x(0x90) / (p.f32_at(0x58) as f64 * c(K_001) + c(K_1)));
+    match kind {
+        1 => {
+            if p.name_28() == b"Engine" {
+                for j in 0..21 {
+                    s.0[(0x9c + 4 * j) / 4] = p.u32_at(0x110 + 4 * j);
+                }
+            } else {
+                if p.name_28() == b"Turbo" {
+                    s.set_i(0x4c, 1);
+                } else if p.name_28() == b"Supercharged" {
+                    s.set_i(0x4c, 2);
+                }
+                for j in 0..21 {
+                    let off = 0x9c + 4 * j;
+                    s.set(off, p.f32_at(0x110 + 4 * j) as f64 * c(K_067) + s.x(off));
+                }
+            }
+        }
+        2 => s.set(0x104, (r + c(K_3)) * c(K_025) * s.x(0x104)),
+        3 => {
+            if p.name_28() == b"Gear Box" {
+                s.set_i(0x54, i32::from(p.i16_at(0xec)));
+                s.set_i(0x50, i32::from(p.i16_at(0xea)) + 2);
+                s.0[0x80 / 4] = p.u32_at(0xc0);
+                for j in 0..8 {
+                    s.0[(0x60 + 4 * j) / 4] = p.u32_at(0xf0 + 4 * j);
+                }
+            } else {
+                s.set_i(0x54, s.i(0x54).wrapping_add(i32::from(p.i16_at(0xec))));
+            }
+        }
+        4 => {
+            s.set(0x11c, (r + c(K_4)) * s.x(0x11c) * c(K_02));
+            s.set(0x130, (r + c(K_4)) * s.x(0x130) * c(K_02));
+            s.set(0xf4, (r + c(K_15)) * s.x(0xf4) * c(K_0625));
+            s.set(0x12c, s.x(0x12c) / ((r + c(K_3)) * c(K_025)));
+            s.set(0x120, q * c(K_0001));
+        }
+        5 => {
+            s.set(0x114, s.x(0x114) / ((r + c(K_4)) * c(K_02)));
+            s.set(0x118, s.x(0x118) / ((r + c(K_4)) * c(K_02)));
+            s.set(0xf4, (r + c(K_11)) * s.x(0xf4) * c(K_12TH));
+        }
+        8 => {
+            s.set(0x11c, (r + c(K_4)) * s.x(0x11c) * c(K_02));
+            s.set(0xf4, (r + c(K_11)) * s.x(0xf4) * c(K_12TH));
+            s.set(0x12c, s.x(0x12c) / ((r + c(K_3)) * c(K_025)));
+        }
+        6 => {
+            let rear = q * c(K_0005) + c(K_1);
+            s.set(0x10c, (r * c(K_0005) + c(K_1)) * s.x(0x10c));
+            s.set(0x110, rear * s.x(0x110));
+        }
+        9 => {
+            let mu = s.x(0xf4);
+            let m = mu * c(K_3);
+            let m1 = m + c(K_1);
+            // a is stored to a f32 local [esp+0x14].
+            let a = ((m + r) / m1) as f32 as f64;
+            let sum = (m + q) / m1 + a;
+            s.set(0xf4, (sum + c(K_1)) * mu * c(K_THIRD));
+            s.set(0xf0, ((a + a) / sum + c(K_1)) * c(K_05) * s.x(0xf0));
+            s.0[0x1c0 / 4] = p.u32_at(0xc8);
+        }
+        _ => {}
+    }
 }
 
 fn to_specs(s: &Words) -> CarSpecs {

@@ -104,10 +104,11 @@ pub struct OriginalGlobals {
     pub flip_events_657a2c: i32,
 }
 
-/// Results of the damage helpers for a car without installed parts (Quick Race, A30).
-/// `Car_DamageEngine` `0x4938a0` starts from zone 1 (`car+0x4e8`) and divides by
-/// 1 + the number of kind-1 parts, so with no parts it returns the zone 1 damage;
-/// the other helpers sum over parts only and return 0 (docs/re/damage.md).
+/// Results of the damage helpers. `Car_DamageEngine` `0x4938a0` starts from zone 1
+/// (`car+0x4e8`) and divides by 1 + the number of kind-1 parts, so with no parts it
+/// returns the zone 1 damage; the other helpers sum over parts only and return 0
+/// (docs/re/damage.md). [`DamageHelpers::with_parts`] takes the installed parts into
+/// account.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DamageHelpers {
     /// `Car_DamageBrakes` `0x493a10`.
@@ -128,6 +129,164 @@ impl DamageHelpers {
     pub fn no_parts(zones: &[f32; 10]) -> Self {
         Self { engine: f64::from(zones[1]), ..Self::default() }
     }
+
+    /// The helpers with the installed parts `car+0x768`: `Car_DamageEngine`
+    /// `0x4938a0`, `Car_DamageTyres` `0x493980`, `Car_DamageBrakes` `0x493a10`,
+    /// `Car_DamageGearbox` `0x493aa0`, `Car_DamageAero` `0x493b30` and
+    /// `Car_AlignmentNoise` `0x493bc0` (all recorded, `tests/original_damage_parts.rs`).
+    /// With no parts this equals [`DamageHelpers::no_parts`] bit for bit.
+    pub fn with_parts(zones: &[f32; 10], parts: &[DamagePart]) -> Self {
+        Self {
+            brakes: car_damage_brakes(zones, parts),
+            engine: car_damage_engine(zones, parts),
+            gearbox: car_damage_gearbox(zones, parts),
+            tyres: car_damage_tyres(zones, parts),
+            aero: car_damage_aero(zones, parts),
+            alignment: car_alignment_noise(zones, parts),
+        }
+    }
+}
+
+/// The fields of an installed part record (`car+0x768`, 20 pointers) read by
+/// the damage helpers `0x4938a0..0x493bc0`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DamagePart {
+    /// `+0x26`: part kind (1 engine, 9 tyres; compared as a word).
+    pub kind_26: u16,
+    /// `+0x48..+0x51`: one byte per damage zone, non-zero selects the zone.
+    pub zone_mask_48: [u8; 10],
+    /// `+0x60`: condition.
+    pub condition_60: f32,
+    /// `+0x164`: wear.
+    pub wear_164: f32,
+}
+
+const K_1_5: f32 = 1.5; // [0x5b246c]
+const K_0_005: f32 = 0.005; // [0x5b3284]
+
+/// `1.5f − cond·0.005f` (x87, computed before the zone sum).
+fn part_scale(part: &DamagePart) -> f64 {
+    f64::from(K_1_5) - f64::from(part.condition_60) * f64::from(K_0_005)
+}
+
+/// The mean of the zones the part's mask selects: summed from 0.0 in zone
+/// order, divided only when more than one zone is selected.
+fn part_zone_mean(zones: &[f32; 10], part: &DamagePart) -> f64 {
+    let mut inner = 0.0f64;
+    let mut n = 0i32;
+    for (z, &m) in zones.iter().zip(&part.zone_mask_48) {
+        if m != 0 {
+            inner += f64::from(*z);
+            n += 1;
+        }
+    }
+    if n > 1 {
+        inner /= f64::from(n);
+    }
+    inner
+}
+
+/// The loop shared by `0x4938a0`, `0x493980`, `0x493a10`, `0x493aa0`, `0x493b30` and
+/// `0x493bc0`: for each part whose kind word matches, in slot order,
+/// `acc += mean(selected zones)·(1.5f − cond·0.005f) + wear` (x87 order, CW 0x27f,
+/// 53-bit). Returns the accumulator and the number of matching parts.
+fn part_damage_sum(
+    zones: &[f32; 10],
+    parts: &[DamagePart],
+    matches: impl Fn(u16) -> bool,
+    mut acc: f64,
+) -> (f64, i32) {
+    let mut count = 0;
+    for part in parts.iter().take(20).filter(|p| matches(p.kind_26)) {
+        count += 1;
+        let scale = part_scale(part);
+        acc += part_zone_mean(zones, part) * scale + f64::from(part.wear_164);
+    }
+    (acc, count)
+}
+
+/// `Car_DamageEngine` `0x4938a0`: `(zone 1 + Σ kind-1 terms) / (1 + parts)`,
+/// the sum starting from zone 1 `car+0x4e8`.
+pub fn car_damage_engine(zones: &[f32; 10], parts: &[DamagePart]) -> f64 {
+    let (acc, count) = part_damage_sum(zones, parts, |k| k == 1, f64::from(zones[1]));
+    acc / f64::from(1 + count)
+}
+
+/// `Car_DamageTyres` `0x493980`: the sum of the kind-9 terms.
+pub fn car_damage_tyres(zones: &[f32; 10], parts: &[DamagePart]) -> f64 {
+    part_damage_sum(zones, parts, |k| k == 9, 0.0).0
+}
+
+/// `Car_DamageBrakes` `0x493a10`: the sum of the kind-2 terms (the same code as
+/// `0x493980` with another kind).
+pub fn car_damage_brakes(zones: &[f32; 10], parts: &[DamagePart]) -> f64 {
+    part_damage_sum(zones, parts, |k| k == 2, 0.0).0
+}
+
+/// `Car_DamageGearbox` `0x493aa0`: the sum of the kind-3 terms.
+pub fn car_damage_gearbox(zones: &[f32; 10], parts: &[DamagePart]) -> f64 {
+    part_damage_sum(zones, parts, |k| k == 3, 0.0).0
+}
+
+/// `Car_DamageAero` `0x493b30`: the sum of the kind-6 terms.
+pub fn car_damage_aero(zones: &[f32; 10], parts: &[DamagePart]) -> f64 {
+    part_damage_sum(zones, parts, |k| k == 6, 0.0).0
+}
+
+/// `Car_AlignmentNoise` `0x493bc0`: the terms of the kind 4, 5 and 8 parts
+/// (springs, shocks, sway bars) summed and divided by their count when it is
+/// above 1.
+pub fn car_alignment_noise(zones: &[f32; 10], parts: &[DamagePart]) -> f64 {
+    let (acc, count) = part_damage_sum(zones, parts, |k| matches!(k, 4 | 5 | 8), 0.0);
+    if count > 1 { acc / f64::from(count) } else { acc }
+}
+
+/// `Car_PartWearApply` `0x493cf0` (`Car_RaceInit` `0x410730` with `restore` = true
+/// after loading `.PARTDAMAGE`, the race end `0x416ac0` with false): for each part
+/// whose kind (signed word) is 1..10, `wear = mean(selected zones)·s + wear` stored
+/// as f32, with `s = 1.5f − cond·0.005f`, negated when `restore`. Only at the race
+/// end (`restore` false) the wear is clamped to 100 when above it and mirrored to
+/// `mirror_c48[i]` (`car+0x768+0x4e0+4i`).
+pub fn car_part_wear_apply(
+    zones: &[f32; 10],
+    parts: &mut [DamagePart],
+    restore: bool,
+    mirror_c48: &mut [f32; 20],
+) {
+    for (i, part) in parts.iter_mut().take(20).enumerate() {
+        let kind = part.kind_26 as i16;
+        if !(kind > 0 && kind < 11) {
+            continue;
+        }
+        let mut scale = part_scale(part);
+        if restore {
+            scale = -scale;
+        }
+        part.wear_164 = (part_zone_mean(zones, part) * scale + f64::from(part.wear_164)) as f32;
+        if !restore {
+            if part.wear_164 > 100.0 {
+                part.wear_164 = 100.0;
+            }
+            mirror_c48[i] = part.wear_164;
+        }
+    }
+}
+
+/// The part and zone part of `Car_RaceInit` `0x410730` (`0x41083a..0x410890`): the zones
+/// `car+0x4e4` = `.DAMAGEZONES` (`res+0xc8`), every slot's wear `+0x164` = `.PARTDAMAGE`
+/// (`res+0x78+4i`, all 20 slots), then `Car_PartWearApply(car, 1)` `0x493cf0` takes the
+/// carried-in zone damage back out of the wear. Returns the zones.
+pub fn car_race_init_parts(
+    zones_c8: &[f32; 10],
+    wear_78: &[f32; 20],
+    parts: &mut [DamagePart],
+) -> [f32; 10] {
+    for (p, &w) in parts.iter_mut().zip(wear_78) {
+        p.wear_164 = w;
+    }
+    let mut mirror = [0.0; 20];
+    car_part_wear_apply(zones_c8, parts, true, &mut mirror);
+    *zones_c8
 }
 
 /// The original car state used by the planar step and the integration.
@@ -232,6 +391,9 @@ pub struct OriginalCar {
     pub ground_490: Axes,
     /// Damage zones `+0x4e4..` (`+0x4e4`/`+0x4ec` pull the steering).
     pub damage_4e4: [f32; 10],
+    /// Installed parts (`+0x768`, at most 20 record pointers) read by the
+    /// damage helpers; empty for a car without parts. Nothing fills it yet.
+    pub parts_768: Vec<DamagePart>,
     /// `+0x504`: flip event timer (`0x49bd40` rollover branch).
     pub flip_504: f32,
     pub player_520: i32,
@@ -370,6 +532,7 @@ impl OriginalCar {
             surface_464: 0,
             ground_490: IDENTITY,
             damage_4e4: [0.0; 10],
+            parts_768: Vec::new(),
             flip_504: 0.0,
             player_520: 0,
             flags_52c: 0,
@@ -661,7 +824,7 @@ impl OriginalCar {
 
 #[cfg(test)]
 mod damage_tests {
-    use super::DamageHelpers;
+    use super::{DamageHelpers, DamagePart};
 
     #[test]
     fn no_parts_engine_damage_is_zone_1() {
@@ -673,5 +836,31 @@ mod damage_tests {
         let d = DamageHelpers::no_parts(&zones);
         assert_eq!(d.engine, 40.0);
         assert_eq!((d.gearbox, d.brakes, d.tyres, d.aero, d.alignment), (0.0, 0.0, 0.0, 0.0, 0.0));
+        assert_eq!(DamageHelpers::with_parts(&zones, &[]), d);
+    }
+
+    fn part(kind_26: u16, cond: f32, wear: f32, zones: &[usize]) -> DamagePart {
+        let mut zone_mask_48 = [0u8; 10];
+        for &z in zones {
+            zone_mask_48[z] = 1;
+        }
+        DamagePart { kind_26, zone_mask_48, condition_60: cond, wear_164: wear }
+    }
+
+    #[test]
+    fn with_parts_upstream_vector() {
+        // Upstream run 819 (ff_effect_frame_tick_819.cpp): zones (3, 2.5, 4); parts 0 and 2
+        // are kind 1 (cond 20, wear 5, zones 0+2), part 1 is kind 9 (cond 10, wear 32, zone 0).
+        let mut zones = [0.0f32; 10];
+        zones[..3].copy_from_slice(&[3.0, 2.5, 4.0]);
+        let mut parts = vec![part(0, 0.0, 0.0, &[]); 20];
+        parts[0] = part(1, 20.0, 5.0, &[0, 2]);
+        parts[1] = part(9, 10.0, 32.0, &[0]);
+        parts[2] = part(1, 20.0, 5.0, &[0, 2]);
+        let d = DamageHelpers::with_parts(&zones, &parts);
+        // engine = (2.5 + 2·(3.5·1.4 + 5))/3, tyres = 3·1.45 + 32 (0.005f is not exact).
+        assert!((d.engine - 7.433_333_333).abs() < 1e-6, "{}", d.engine);
+        assert!((d.tyres - 36.35).abs() < 1e-6, "{}", d.tyres);
+        assert_eq!((d.gearbox, d.brakes, d.aero, d.alignment), (0.0, 0.0, 0.0, 0.0));
     }
 }

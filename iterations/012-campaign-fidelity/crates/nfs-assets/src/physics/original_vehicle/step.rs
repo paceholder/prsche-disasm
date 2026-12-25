@@ -337,8 +337,10 @@ pub fn dynamics_tick(car: &mut OriginalCar, lcg: &mut OriginalLcg) {
 
 /// `Car_PlanarDynamics` `0x49f160`.
 pub fn planar_dynamics(car: &mut OriginalCar, lcg: &mut OriginalLcg) {
-    // Part-damage helpers of a car without parts (they read the zones at each use).
-    car.damage = super::car::DamageHelpers::no_parts(&car.damage_4e4);
+    // Part-damage helpers (they read the zones at each use): engine, tyres, brakes,
+    // gearbox, aero and alignment (0x4938a0..0x493bc0) over the installed parts
+    // (recorded, tests/original_damage_parts.rs); the no-parts values without parts.
+    car.damage = super::car::DamageHelpers::with_parts(&car.damage_4e4, &car.parts_768);
     let specs = car.specs.clone();
     // Axle contact.
     let airborne = |a: usize, b: usize, car: &OriginalCar| {

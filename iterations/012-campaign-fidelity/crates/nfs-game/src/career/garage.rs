@@ -153,6 +153,34 @@ impl OwnedCar {
         self.set_i32(o, v.to_bits() as i32);
     }
 
+    /// The part and damage keys `FE_WriteCarConfig` 0x4eeda0 writes for the race from this
+    /// object (game type `[0x690aac]`): `.PARTINDEX` 0x14b = the ids of the first 20 installed
+    /// parts (0 past the end), `.PARTDAMAGE` 0x14c = their wear `+0x164` and `.DAMAGEZONES`
+    /// 0x14d = the zone words, both zero for game types 0..3 and 9 (Quick Race, multiplayer,
+    /// Factory Driver). The ids are written in every game type: a Quick Race car (a fresh
+    /// object, `OwnedCar_Construct` 0x4ee3b0) and every opponent race with their stock parts.
+    /// The race side loads the records by id (`Car_LoadPartRecords` 0x49c4c0).
+    pub fn race_config(&self, game_type: i32) -> RaceCarConfig {
+        let clean = matches!(game_type, 0..=3 | 9);
+        let mut c = RaceCarConfig { part_index: [0; 20], part_damage: [0.0; 20], damage_zones: [0.0; 10] };
+        for (i, p) in self.installed.iter().take(20).enumerate() {
+            c.part_index[i] = i32::from(p.id());
+            if !clean {
+                c.part_damage[i] = p.condition();
+            }
+        }
+        c.damage_zones = self.race_damage_zones(game_type);
+        c
+    }
+
+    /// `.AISPECNAME` 0x13f of `FE_WriteCarConfig`: the record's family `+0x115` (object `+0x119`),
+    /// the race's `res+0x2a8` (the `.ais` name and the `Sim_DeriveFields` model checks). Not
+    /// ported: with the cheat bit 3 of `[0x65b940]` (outside game type 4) it is a fixed string.
+    pub fn ai_spec_name(&self) -> &[u8] {
+        let s = &self.image[0x119..0x17d];
+        &s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())]
+    }
+
     /// The catalogue record copy (+0x004).
     pub fn record(&self) -> CarRecord {
         CarRecord(self.image[4..4 + CAR_RECORD_SIZE].to_vec())
@@ -171,6 +199,17 @@ impl OwnedCar {
     field!(wins, set_wins, i32, 0x69c, "+0x69c race counter (see `ApplyOutcome::wins`).");
     field!(owned_flag, set_owned_flag, u8, 0x6a0, "+0x6a0 1 = the player's car, 0 = market car.");
     field!(price_paid, set_price_paid, i32, 0x6a4, "+0x6a4 price paid (0 for prize cars).");
+}
+
+/// The race keys of one car from `FE_WriteCarConfig` 0x4eeda0 ([`OwnedCar::race_config`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RaceCarConfig {
+    /// `.PARTINDEX` 0x14b (`res+0x28`): installed part ids, 0 for an empty slot.
+    pub part_index: [i32; 20],
+    /// `.PARTDAMAGE` 0x14c (`res+0x78`): part wear, copied to the race part's `+0x164`.
+    pub part_damage: [f32; 20],
+    /// `.DAMAGEZONES` 0x14d (`res+0xc8`): the race car's zones `car+0x4e4` at the start.
+    pub damage_zones: [f32; 10],
 }
 
 /// `0x49c350` part order: category +0x26, then price +0x5c, then id, ascending.

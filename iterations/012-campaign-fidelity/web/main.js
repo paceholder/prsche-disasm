@@ -2556,11 +2556,28 @@ function findSimResource(resources, simName, nameOf = value => value) {
   return matches[0];
 }
 
-async function loadCarSim(simName) {
+// `record` is the car's nfs5.car record index: with it the car races with the record's stock
+// parts, as in the original (OwnedCar_Construct 0x4ee3b0 -> FE_WriteCarConfig 0x4eeda0 ->
+// Car_LoadPartRecords 0x49c4c0); without it (career garage cars) no parts are installed.
+async function loadCarSim(simName, record = null) {
   const path = findSimResource(localGameFiles, simName);
   const data = (await fetchGameFiles([path])).bytes[0];
   viewer.set_car_sim(data, simName);
+  if (record !== null && record !== undefined) await setCarParts(record);
   await loadCarAis();
+}
+
+// Never throws: a missing nfs5.car / nfs5.prt leaves the car without parts.
+async function setCarParts(record) {
+  if (typeof viewer.set_car_parts !== "function") return;
+  try {
+    const car = await readGamePath("FEData/Data/nfs5.car");
+    const prt = await readGamePath("FEData/Data/nfs5.prt");
+    if (!car || !prt) throw new Error("нет nfs5.car / nfs5.prt");
+    viewer.set_car_parts(car, prt, record);
+  } catch (error) {
+    console.warn("Stock parts unavailable:", error);
+  }
 }
 
 // The original AI needs the car's `.ais` (GameData/Simulation/AICarData/<model>.ais,
@@ -2585,7 +2602,7 @@ async function loadCarAis() {
 // `gauges` is the record's needle calibration (nfs5.car +0x2f0..+0x2fc, docs/re/cockpit.md);
 // without it the first record with this model and SIM is used.
 // `style` is the record's TPG style index (nfs5.car i16 +0x1c0: body variant, `[style{N+1}]`).
-async function loadRaceCar(model, simName, bank = "", gauges = null, style = 0) {
+async function loadRaceCar(model, simName, bank = "", gauges = null, style = 0, record = null) {
   const target = model.toLowerCase();
   raceHudCarIndex = quickRaceCars.find(c => c.model_name.toLowerCase() === target)?.index ?? null;
   const files = await fetchGameFiles(findCarFilesFromCatalog(target));
@@ -2594,7 +2611,7 @@ async function loadRaceCar(model, simName, bank = "", gauges = null, style = 0) 
   }
   viewer.set_car_model(files.names, files.bytes, target, style);
   await setCarGauges(target, simName, gauges);
-  await loadCarSim(simName);
+  await loadCarSim(simName, record);
   lastEngineSoundError = await loadEngineSound(simName, bank);
   const tyreError = await loadTyreSound();
   if (tyreError && !lastEngineSoundError) lastEngineSoundError = tyreError;
@@ -2828,7 +2845,7 @@ async function launchQuickRace({ car, track, laps, opponents, manualBox = false,
     targetSelect.value = track;
     if (!await loadTarget(null, reverse)) throw new Error(statusLine.textContent);
     viewer.set_car_setup?.(manualBox, damage);
-    await loadRaceCar(car.model_name, car.sim_name, car.bank || "", car.gauges || null, car.style || 0);
+    await loadRaceCar(car.model_name, car.sim_name, car.bank || "", car.gauges || null, car.style || 0, car.index ?? null);
     if (!viewer.is_sim_mode()) viewer.toggle_sim_mode();
     await setRaceOptions({ difficulty, mirror, opponents, car, colour });
     viewer.set_linear_track?.(!(circuit ?? await trackIsCircuit(track)));
@@ -3792,6 +3809,7 @@ window.__nfs = {
       lap: viewer.get_current_lap(),
       lapTime: viewer.get_current_lap_time(),
       resets: viewer.get_car_resets?.() ?? 0,
+      parts: viewer.original_part_count?.() ?? 0,
       audio: {
         music: gameAudio.director ? {
           state: gameAudio.director.state(), index: gameAudio.director.index(),
@@ -3838,7 +3856,7 @@ async function autostartRace(params) {
     if (!await loadTarget(null, start.reverse)) throw new Error(statusLine.textContent);
     // ?manual=1 / ?damage=0 stand in for the car setup screen.
     viewer.set_car_setup?.(params.get("manual") === "1", params.get("damage") !== "0");
-    await loadRaceCar(car.model_name, car.sim_name, car.bank || "", car.gauges || null, car.style || 0);
+    await loadRaceCar(car.model_name, car.sim_name, car.bank || "", car.gauges || null, car.style || 0, car.index ?? null);
     if (!viewer.is_sim_mode()) viewer.toggle_sim_mode();
     await setRaceOptions({ ...start, car, colour: params.has("colour") ? Number(params.get("colour")) : null });
     viewer.set_linear_track?.(!await trackIsCircuit(track));

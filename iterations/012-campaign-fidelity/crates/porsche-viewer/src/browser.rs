@@ -317,6 +317,24 @@ impl BrowserViewer {
             .map_err(|e| JsValue::from_str(&e))
     }
 
+    /// Stock parts of the race car: `FEData/Data/nfs5.car`, `FEData/Data/nfs5.prt` and the
+    /// car's catalogue record index. Call after `set_car_sim`. Returns the filled slots.
+    pub fn set_car_parts(&mut self, catalogue: Uint8Array, parts: Uint8Array, record: u32) -> Result<u32, JsValue> {
+        let renderer = self
+            .renderer
+            .as_mut()
+            .ok_or_else(|| JsValue::from_str("Renderer not initialized"))?;
+        renderer
+            .set_car_parts(&catalogue.to_vec(), &parts.to_vec(), record as usize)
+            .map(|n| n as u32)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Installed part slots of the original car (0 without parts).
+    pub fn original_part_count(&self) -> u32 {
+        self.renderer.as_ref().map_or(0, |r| r.original_part_count() as u32)
+    }
+
     /// `.ais` data for the original AI (`GameData/Simulation/AICarData/<model>.ais`,
     /// model from `car_ais_model`); the AI opponents drive the player's car.
     pub fn set_car_ais(&mut self, bytes: Uint8Array) {

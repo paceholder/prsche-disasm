@@ -28,6 +28,7 @@ mkdir -p "$OUT"
 run() { echo "== $1"; "$PYTHON" "$R/$1" --game-dir "$GAME_DIR" "${@:2}"; }
 
 run replay-vehicle-sim.py --out "$OUT/vehicle-sim.tsv"
+run replay-vehicle-parts.py --data "$GAME_DIR" --out "$OUT/vehicle-parts.tsv"   # ~1.5 min
 for s in tyre engine controls step ground keyboard; do run "replay-vehicle-$s.py" --out-dir "$OUT"; done
 run replay-camera.py --out-dir "$OUT"
 run replay-camera-anim.py --out-dir "$OUT"
@@ -44,6 +45,7 @@ run replay-career-garage.py --data "$GAME_DIR" --out "$OUT/career-garage-car.tsv
 run replay-career-parts.py --data "$GAME_DIR" --out "$OUT/career-parts-car.tsv"
 run replay-career-market.py --data "$GAME_DIR" --out "$OUT/career-market-car.tsv"   # ~12 min
 run replay-career-save.py --data "$GAME_DIR" --out "$OUT/career-save-car.tsv"
+run replay-race-car-config.py --data "$GAME_DIR" --out "$OUT/race-car-config-car.tsv"
 run replay-car-deform.py --data "$GAME_DIR" --cars 356a,gt1,996 --out "$OUT/car-deform-cars.tsv"
 run replay-sky-draw.py --tracks --out "$OUT/sky-draw-tracks.tsv"
 run replay-sky-sun.py --tracks --out "$OUT/sky-sun-tracks.tsv"
