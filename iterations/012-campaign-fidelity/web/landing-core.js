@@ -46,3 +46,36 @@ export function makeZipPathMapper() {
     return out.join("/");
   };
 }
+
+// ---- Phones (OpenSpec mobile-support, A321) ----
+// Space the unpacked game needs in the origin's private storage (about 520 MB).
+export const GAME_STORAGE_BYTES = 520 * 1024 * 1024;
+// Below this a reported quota is not believed (some browsers report tiny or rounded values).
+const PLAUSIBLE_QUOTA_BYTES = 100 * 1024 * 1024;
+
+// Which routes to offer, decided by feature detection only (never by user agent): the handle
+// route needs showDirectoryPicker, the zip route needs OPFS, the plain folder input
+// (webkitdirectory) is always offered because it works on desktop and on iOS.
+export function landingRoutes({ hasPicker = false, hasOpfs = false } = {}) {
+  return {
+    pick: Boolean(hasPicker),
+    zip: Boolean(hasOpfs),
+    folder: true,
+    note: hasPicker
+      ? "Works in Chrome and Edge."
+      : "This browser cannot remember a folder. Choosing a folder works for this visit only; the zip import is kept in the browser.",
+  };
+}
+
+// estimate: navigator.storage.estimate() result. Never blocks: {ok:false} only means "ask the
+// user whether to continue"; a missing or implausible estimate is ok (iOS reports unreliably).
+export function storageCheck(estimate, needed = GAME_STORAGE_BYTES) {
+  const quota = estimate?.quota, usage = estimate?.usage ?? 0;
+  if (!Number.isFinite(quota) || quota < PLAUSIBLE_QUOTA_BYTES) return { ok: true, text: "" };
+  const free = Math.max(0, quota - usage);
+  const mb = n => Math.round(n / (1024 * 1024));
+  if (free < needed) {
+    return { ok: false, text: `The browser reports only about ${mb(free)} MB of storage free; the game needs about ${mb(needed)} MB. The report can be wrong on phones. Continue anyway?` };
+  }
+  return { ok: true, text: `Browser storage: about ${mb(free)} MB free, ${mb(needed)} MB needed.` };
+}

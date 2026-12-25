@@ -100,3 +100,82 @@ test("no countdown speech after the start: laps, pause and finish never ask for 
   frame(4, 4); frame(5, 4);
   assert.deepEqual(asked, []);
 });
+
+import { AudioRecovery } from "./game-audio.js";
+
+function fakeAudio({ resumeWorks = true } = {}) {
+  const timers = [];
+  const env = {
+    visible: true, restarts: 0, recreates: 0, resumeWorks, ctx: null, timers,
+    mk() {
+      const c = { state: "suspended", onstatechange: null, resumes: 0 };
+      c.resume = () => { c.resumes++; if (!env.resumeWorks) return Promise.reject(new Error("no")); c.set("running"); return Promise.resolve(); };
+      c.set = s => { c.state = s; c.onstatechange?.(); };
+      return c;
+    },
+  };
+  env.ctx = env.mk();
+  env.host = {
+    ctx: () => env.ctx, visible: () => env.visible, restart: () => env.restarts++,
+    recreate: () => { env.recreates++; env.ctx = env.mk(); },
+    setTimer: fn => { timers.push(fn); return timers.length; }, clearTimer: id => { timers[id - 1] = null; },
+  };
+  return env;
+}
+
+test("audio recovery: interrupted context resumes on return and restarts the music once", () => {
+  const e = fakeAudio();
+  const r = new AudioRecovery(e.host);
+  r.attach(e.ctx);
+  e.ctx.set("running");
+  e.visible = false;
+  e.ctx.set("interrupted"); // hidden: pending, no resume attempt
+  assert.equal(e.ctx.resumes, 0);
+  assert.equal(e.restarts, 0);
+  e.visible = true;
+  r.returned();
+  assert.equal(e.ctx.state, "running");
+  assert.equal(e.restarts, 1);
+  r.returned(); // already running: nothing more
+  assert.equal(e.restarts, 1);
+});
+
+test("audio recovery: a failing resume waits for a gesture, then restarts", () => {
+  const e = fakeAudio({ resumeWorks: false });
+  const r = new AudioRecovery(e.host);
+  r.attach(e.ctx);
+  e.ctx.set("running");
+  e.ctx.set("suspended");
+  r.returned();
+  assert.equal(e.ctx.state, "suspended");
+  e.resumeWorks = true;
+  r.gesture();
+  assert.equal(e.ctx.state, "running");
+  assert.equal(e.restarts, 1);
+});
+
+test("audio recovery: recreates the context when resume does not take within the timeout", async () => {
+  const e = fakeAudio({ resumeWorks: false });
+  const r = new AudioRecovery(e.host);
+  r.attach(e.ctx);
+  e.ctx.set("running");
+  e.ctx.set("interrupted");
+  r.returned();
+  assert.equal(e.recreates, 0);
+  e.timers.at(-1)(); // 2 s later
+  assert.equal(e.recreates, 1);
+  assert.notEqual(e.ctx.state, "running");
+  e.resumeWorks = true;
+  r.gesture();
+  assert.equal(e.ctx.state, "running");
+  assert.equal(e.restarts, 1);
+});
+
+test("audio recovery: first start (never ran) does not owe a restart", () => {
+  const e = fakeAudio();
+  const r = new AudioRecovery(e.host);
+  r.attach(e.ctx);
+  r.gesture();
+  assert.equal(e.ctx.state, "running");
+  assert.equal(e.restarts, 0);
+});

@@ -299,3 +299,50 @@ test("part tweens follow the 128 Hz level formulas of 0x4c0520", async () => {
   assert.equal(carPartMs(8, true), 1000);
   assert.deepEqual(ZONE_CHANNEL, { 0: 1, 1: 6, 2: 7, 3: 8, 4: 9 });
 });
+
+import { scrollbarGeometry, scrollbarHit, scrollForThumbDrag, scrollStep, clampScroll } from "./fe-core.js";
+
+// 40 rows of 13 px in a 160 px list: 12 rows visible, 28 rows of scroll.
+const SB_LIST = { x: 100, y: 50, w: 120, h: 160, full: 160, items: { length: 40 }, scroll: 0 };
+
+test("scrollbar geometry matches the drawn bar and is absent for short lists", () => {
+  const g = scrollbarGeometry(SB_LIST, 13);
+  assert.equal(g.x, 100 + 120 - 13);
+  assert.equal(g.w, 12);
+  assert.equal(g.maxScroll, 40 - 12);
+  assert.equal(g.thumbY, 50 + 11);
+  assert.equal(scrollbarGeometry({ ...SB_LIST, items: { length: 12 } }, 13), null);
+});
+
+test("scrollbar hit test finds arrows, thumb and track", () => {
+  const g = scrollbarGeometry(SB_LIST, 13);
+  const x = g.x + 3;
+  assert.equal(scrollbarHit(g, x, 52), "up");
+  assert.equal(scrollbarHit(g, x, 208), "down");
+  assert.equal(scrollbarHit(g, x, g.thumbY + 2), "thumb");
+  assert.equal(scrollbarHit(g, x, g.thumbY + g.thumbH + 5), "trackDown");
+  assert.equal(scrollbarHit(g, g.x - 2, 100), null);
+  const g2 = scrollbarGeometry({ ...SB_LIST, scroll: 28 }, 13);
+  assert.equal(scrollbarHit(g2, x, 70), "trackUp");
+});
+
+test("dragging the thumb by half the room scrolls about half the maximum", () => {
+  const g = scrollbarGeometry(SB_LIST, 13);
+  const room = g.track - g.thumbH;
+  const grab = 3;
+  assert.equal(scrollForThumbDrag(g, g.thumbY + grab, grab), 0);
+  const half = scrollForThumbDrag(g, g.thumbY + grab + room / 2, grab);
+  assert.ok(Math.abs(half - g.maxScroll / 2) <= 1, `half=${half}`);
+  assert.equal(scrollForThumbDrag(g, 10000, grab), g.maxScroll);
+  assert.equal(scrollForThumbDrag(g, -10000, grab), 0);
+});
+
+test("arrow and track steps move by one row or one list height, clamped", () => {
+  const g = scrollbarGeometry(SB_LIST, 13);
+  assert.equal(scrollStep(g, "down"), 1);
+  assert.equal(scrollStep(g, "up"), -1);
+  assert.equal(scrollStep(g, "trackDown"), 12);
+  assert.equal(scrollStep(g, "trackUp"), -12);
+  assert.equal(clampScroll(g, 99), 28);
+  assert.equal(clampScroll(g, -3), 0);
+});

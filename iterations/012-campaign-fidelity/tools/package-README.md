@@ -7,8 +7,11 @@ this README. It contains no game data. You supply your own copy of the game in y
 Copy the whole folder to any static web host (a router, a NAS, `python3 -m http.server`, nginx).
 No server code is needed.
 
-- Open it in Chrome or Edge (WebGPU and the File System Access API are required; other browsers
-  are not supported).
+- Desktop: open it in Chrome or Edge (WebGPU is required; the folder picker needs the File System
+  Access API). Phones: Chrome on Android and iOS (WebKit) have no
+  folder picker that can be remembered, so choose the game folder for the current visit or import
+  the zip once (kept in the browser); drive with the on-screen stick, the hamburger button opens
+  camera, pause and back-to-menu. Landscape works best.
 - The page must be a secure context for WebGPU and the folder picker: `https://...`, or
   `http://localhost` / `http://127.0.0.1`. A plain `http://192.168.x.x` address will not work;
   put https in front of it (that is up to you).
@@ -17,8 +20,9 @@ No server code is needed.
 Open the page and choose one of:
 1. Pick the game folder (the one that contains `GameData` and `FEData`). The browser remembers it
    and asks for permission again on the next visit (one click).
-2. Import a data zip once. It is unpacked into the browser's private storage (about 520 MB free
-   space needed) and works offline afterwards.
+2. Import a data zip once (the route to keep on phones). It is unpacked into the browser's private
+   storage (about 520 MB free space needed; the page warns, never blocks) and works offline afterwards. The
+   browser may delete that storage when space runs low; import again if so.
 3. Fallback: the plain folder chooser, valid for the current tab only.
 
 The files are read locally by the browser; nothing is uploaded.

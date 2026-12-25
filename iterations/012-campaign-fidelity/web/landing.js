@@ -2,7 +2,7 @@
 // Routes: remembered directory handle (File System Access API, Chrome/Edge), one-time zip import
 // into OPFS, session-only webkitdirectory. All browser storage is wrapped in try/catch.
 import { HandleSource, FilesSource, opfsSource } from "./game-source.js";
-import { missingRequired } from "./landing-core.js";
+import { missingRequired, landingRoutes, storageCheck } from "./landing-core.js";
 
 const DB_NAME = "nfs5-portable";
 const STORE = "handles";
@@ -80,9 +80,9 @@ export async function showLanding({ onSource, reason = "" }) {
     }
   };
 
-  $("#landingBrowserNote").textContent = supportsPicker()
-    ? "Works in Chrome and Edge."
-    : "This browser cannot remember a folder: use Chrome or Edge. Only the one-time folder chooser is available.";
+  // Routes by feature detection, never by user agent (A321): a working route is never hidden.
+  const routes = landingRoutes({ hasPicker: supportsPicker(), hasOpfs: supportsOpfs() });
+  $("#landingBrowserNote").textContent = routes.note;
   if (reason) say(reason);
 
   // Remembered folder (needs a click when the permission has to be asked again).
@@ -109,7 +109,14 @@ export async function showLanding({ onSource, reason = "" }) {
 
   // Route 1: directory picker, remembered in IndexedDB.
   const pick = $("#landingPick");
-  pick.hidden = !supportsPicker();
+  pick.hidden = !routes.pick;
+  if (!routes.pick) {
+    // Without the handle route its explanation goes too; the folder input is the way to a folder.
+    const pickRoute = pick.closest(".route");
+    if (pickRoute) pickRoute.hidden = true;
+    const folderLabel = $("#landingFolder")?.closest("label");
+    if (folderLabel?.firstChild) folderLabel.firstChild.textContent = "Choose the game folder (the one that contains GameData and FEData), this visit only: ";
+  }
   pick.onclick = guard(async () => {
     const handle = await window.showDirectoryPicker({ mode: "read" });
     const saved = await saveHandle(handle);
@@ -119,7 +126,7 @@ export async function showLanding({ onSource, reason = "" }) {
 
   // Route 2: zip into OPFS, once.
   const zipBox = $("#landingZipBox");
-  zipBox.hidden = !supportsOpfs();
+  zipBox.hidden = !routes.zip;
   const progress = $("#landingProgress");
   const importedBox = $("#landingImported");
   const refreshImported = guard(async () => {
@@ -144,6 +151,11 @@ export async function showLanding({ onSource, reason = "" }) {
     const file = event.target.files[0];
     if (!file) return;
     try { await navigator.storage.persist?.(); } catch {}
+    try {
+      const check = storageCheck(await navigator.storage.estimate?.());
+      if (!check.ok && !window.confirm(check.text)) { say("Import cancelled."); return; }
+      if (check.text && check.ok) say(check.text);
+    } catch {}
     progress.hidden = false;
     progress.value = 0;
     say("Unpacking into browser storage...");

@@ -3,6 +3,7 @@
 import {
   FE_WIDTH, FE_HEIGHT, backdropLayoutName, attrInt, attrPair, parseColor, cssColor,
   fitViewport, toLayoutPoint, inRect, transitionState, nextLevels, backLevels,
+  scrollbarGeometry, scrollbarHit, scrollForThumbDrag, scrollStep, clampScroll,
 } from "./fe-core.js";
 import { FeAssets, makeCanvas } from "./fe-assets.js";
 import {
@@ -31,6 +32,7 @@ export class FrontEnd {
     canvas.addEventListener("pointerdown", e => this.pointer("down", e));
     canvas.addEventListener("pointerup", e => this.pointer("up", e));
     canvas.addEventListener("pointerleave", () => { this.hover = null; });
+    canvas.addEventListener("pointercancel", () => this.endListDrag());
     canvas.addEventListener("wheel", e => this.wheel(e), { passive: true });
     this.logoPacks = new Map();
   }
@@ -361,6 +363,8 @@ export class FrontEnd {
     if (this.openList) {
       const c = this.openList;
       const L = comboList(c, this, performance.now());
+      const g = L && scrollbarGeometry(L, LIST_ROW_H);
+      if (L && this.listPointer(type, event, c, L, g, x, y)) { this.host.requestFrame?.(); return; }
       const inList = L && x >= L.x && x < L.x + L.w && y >= L.y && y < L.y + L.full;
       const row = inList ? L.scroll + Math.floor((y - L.y) / LIST_ROW_H) : -1;
       const entry = L?.items[row];
@@ -392,6 +396,72 @@ export class FrontEnd {
     }
     this.canvas.style.cursor = hit ? "pointer" : "default";
     this.host.requestFrame?.();
+  }
+
+  // Scrollbar and touch-drag handling of an open list (web plumbing, A321). Returns true when
+  // the event was consumed (no row select, no close).
+  listPointer(type, event, c, L, g, x, y) {
+    const st = c.list;
+    const drag = this.sbDrag;
+    if (type === "down") {
+      this.endListDrag();
+      const part = scrollbarHit(g, x, y);
+      if (part) {
+        this.sbDrag = { part, grab: y - g.thumbY, y, pointerId: event.pointerId };
+        try { this.canvas.setPointerCapture?.(event.pointerId); } catch { /* not capturable */ }
+        if (part !== "thumb") this.repeatStep(c, part, true);
+        return true;
+      }
+      if (event.pointerType === "touch" && x >= L.x && x < L.x + L.w && y >= L.y && y < L.y + L.full) {
+        this.bodyDrag = { y, scroll: st.scroll ?? 0, moved: false };
+      }
+      return false;
+    }
+    if (type === "move") {
+      if (drag) {
+        drag.y = y;
+        if (drag.part === "thumb" && g) st.scroll = scrollForThumbDrag(g, y, drag.grab);
+        return true;
+      }
+      const body = this.bodyDrag;
+      if (body && g && (body.moved || Math.abs(y - body.y) > 6)) {
+        body.moved = true;
+        st.hoverRow = -1;
+        st.scroll = clampScroll(g, body.scroll - (y - body.y) / LIST_ROW_H);
+        return true;
+      }
+      return false;
+    }
+    if (type === "up") {
+      const moved = this.bodyDrag?.moved;
+      if (drag || moved) { this.endListDrag(); return true; }
+      this.endListDrag();
+      return scrollbarHit(g, x, y) !== null; // a stray release on the bar never selects
+    }
+    return false;
+  }
+
+  // Arrow and track press repeat: first step at once, then 350 ms, then every 60 ms while the
+  // pointer stays on the same part (a track page stops once the thumb reaches the pointer).
+  repeatStep(c, part, first) {
+    const drag = this.sbDrag;
+    if (!drag || drag.part !== part) return;
+    const L = comboList(c, this, performance.now());
+    const g = L && scrollbarGeometry(L, LIST_ROW_H);
+    if (!g) return;
+    if (!first && part.startsWith("track") && scrollbarHit(g, g.x + 1, drag.y) !== part) return;
+    c.list.scroll = clampScroll(g, (c.list.scroll ?? 0) + scrollStep(g, part));
+    this.host.requestFrame?.();
+    drag.timer = setTimeout(() => this.repeatStep(c, part, false), first ? 350 : 60);
+  }
+
+  endListDrag() {
+    if (this.sbDrag) {
+      clearTimeout(this.sbDrag.timer);
+      try { this.canvas.releasePointerCapture?.(this.sbDrag.pointerId); } catch { /* already released */ }
+    }
+    this.sbDrag = null;
+    this.bodyDrag = null;
   }
 
   wheel(event) {
@@ -723,9 +793,9 @@ function drawComboList(ctx, c, fe, now) {
   ctx.restore();
   if (L.items.length * LIST_ROW_H > L.full) {
     // Scrollbar when clamped to 160 px [VA 0x4db530]: light track with arrow buttons and a thumb,
-    // drawn simplified (A17).
-    const total = L.items.length * LIST_ROW_H;
-    const bx = L.x + L.w - 13, bw = 12, btn = 11;
+    // drawn simplified (A17); geometry shared with the pointer hit test (A321).
+    const sb = scrollbarGeometry(L, LIST_ROW_H);
+    const { x: bx, w: bw, btn, thumbH, thumbY } = sb;
     ctx.fillStyle = "#c9dcf0";
     ctx.fillRect(bx, L.y, bw, L.h);
     ctx.fillStyle = "#e8b030";
@@ -736,9 +806,6 @@ function drawComboList(ctx, c, fe, now) {
     ctx.moveTo(bx + 6, L.y + 3); ctx.lineTo(bx + 9, L.y + 8); ctx.lineTo(bx + 3, L.y + 8); ctx.fill();
     ctx.beginPath();
     ctx.moveTo(bx + 6, L.y + L.h - 3); ctx.lineTo(bx + 9, L.y + L.h - 8); ctx.lineTo(bx + 3, L.y + L.h - 8); ctx.fill();
-    const track = L.h - 2 * btn;
-    const thumbH = Math.max(8, track * L.full / total);
-    const thumbY = L.y + btn + (track - thumbH) * (L.scroll * LIST_ROW_H / Math.max(1, total - L.full));
     ctx.fillStyle = "#f4c24a";
     ctx.fillRect(bx + 1, thumbY, bw - 2, thumbH);
     ctx.strokeStyle = "#000";

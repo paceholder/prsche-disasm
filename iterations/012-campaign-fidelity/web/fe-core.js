@@ -117,3 +117,53 @@ export function backLevels(levels) {
   else return null;
   return next;
 }
+
+// ---- Combo list scrollbar (web plumbing, A321) ----
+// Geometry is shared by drawing and hit testing. The original control (VA 0x4db530) is only
+// drawn; thumb, arrow and track interaction follow the Windows convention.
+export const SB_WIDTH = 12;
+export const SB_BUTTON = 11;
+export const SB_THUMB_MIN = 8;
+
+// L: {x, y, w, h, full, items:{length}, scroll}; rowH: pixel height of a row.
+// Returns null when the list is not clamped (no scrollbar).
+export function scrollbarGeometry(L, rowH) {
+  const total = L.items.length * rowH;
+  if (!(total > L.full)) return null;
+  const x = L.x + L.w - SB_WIDTH - 1;
+  const track = L.h - 2 * SB_BUTTON;
+  const thumbH = Math.max(SB_THUMB_MIN, track * L.full / total);
+  const maxScroll = Math.max(0, L.items.length - Math.floor(L.full / rowH));
+  const span = Math.max(1, total - L.full);
+  const thumbY = L.y + SB_BUTTON + (track - thumbH) * (L.scroll * rowH / span);
+  return { x, y: L.y, w: SB_WIDTH, h: L.h, btn: SB_BUTTON, track, thumbH, thumbY, total, rowH, maxScroll, span, full: L.full };
+}
+
+// Which part of the bar is at (x, y): "up", "down" (arrow buttons), "thumb", "trackUp",
+// "trackDown", or null outside the bar.
+export function scrollbarHit(g, x, y) {
+  if (!g || x < g.x || x >= g.x + g.w || y < g.y || y >= g.y + g.h) return null;
+  if (y < g.y + g.btn) return "up";
+  if (y >= g.y + g.h - g.btn) return "down";
+  if (y < g.thumbY) return "trackUp";
+  if (y >= g.thumbY + g.thumbH) return "trackDown";
+  return "thumb";
+}
+
+export function clampScroll(g, rows) {
+  return Math.max(0, Math.min(g.maxScroll, Math.round(rows)));
+}
+
+// Scroll (rows) for a thumb whose grabbed point is at pointer y; grab = pointer y - thumb top.
+export function scrollForThumbDrag(g, y, grab) {
+  const room = g.track - g.thumbH;
+  if (room <= 0) return 0;
+  const frac = (y - grab - (g.y + g.btn)) / room;
+  return clampScroll(g, Math.max(0, Math.min(1, frac)) * g.span / g.rowH);
+}
+
+// Scroll step (rows) for an arrow ("up"/"down") or a track page ("trackUp"/"trackDown").
+export function scrollStep(g, part) {
+  const page = Math.max(1, Math.floor(g.full / g.rowH));
+  return { up: -1, down: 1, trackUp: -page, trackDown: page }[part] ?? 0;
+}

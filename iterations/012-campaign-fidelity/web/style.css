@@ -1178,3 +1178,45 @@ img[data-src]:not([src]) { visibility: hidden; }
 /* The legacy HTML shell (#menu, "Menu" button) is hidden everywhere: the game UI is the original front
    end on canvas. Only an explicit ?shell=web (debug) brings it back (body.web-shell). */
 body:not(.web-shell) #menu, body:not(.web-shell) #menuButton { display: none !important; }
+
+/* ==========================================================================
+   Touch driving controls (web/touch-controls.js, A321): one floating stick plus a small
+   semi-transparent hamburger menu. Only shown on touch devices while a race is live.
+   ========================================================================== */
+.touch-pad, .touch-ring, .touch-knob, .touch-hint, .touch-burger, .touch-menu {
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.touch-burger, .touch-menu, .touch-menu-item { touch-action: manipulation; }
+.touch-pad { position: absolute; left: 0; right: 0; bottom: 0; top: 35%; z-index: 22; }
+.touch-ring, .touch-knob { position: absolute; left: 0; top: 0; z-index: 23; pointer-events: none; border-radius: 50%; }
+.touch-ring { border: 2px solid rgba(255, 255, 255, 0.45); background: rgba(255, 255, 255, 0.08); }
+.touch-knob { width: 56px; height: 56px; background: rgba(255, 255, 255, 0.4); border: 2px solid rgba(255, 255, 255, 0.7); }
+.touch-hint {
+  position: absolute; left: 50%; bottom: calc(18% + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  z-index: 23; pointer-events: none; padding: 8px 16px; border-radius: 20px; font: 600 14px/1.2 system-ui, sans-serif;
+  color: rgba(255, 255, 255, 0.85); background: rgba(0, 0, 0, 0.35); opacity: 1; transition: opacity 0.6s;
+  animation: touch-hint-out 0.6s 6s forwards;
+}
+.touch-hint.gone { opacity: 0; }
+@keyframes touch-hint-out { to { opacity: 0; } }
+.touch-burger {
+  position: absolute; z-index: 24; bottom: calc(10px + env(safe-area-inset-bottom)); left: calc(10px + env(safe-area-inset-left));
+  width: 44px; height: 44px; padding: 11px 10px; border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 10px;
+  background: rgba(0, 0, 0, 0.3); display: flex; flex-direction: column; justify-content: space-between; opacity: 0.55;
+}
+.touch-burger span { display: block; height: 3px; border-radius: 2px; background: #fff; }
+.touch-burger.open { opacity: 0.9; }
+.touch-menu {
+  position: absolute; z-index: 24; bottom: calc(62px + env(safe-area-inset-bottom)); left: calc(10px + env(safe-area-inset-left));
+  max-height: calc(100% - 80px - env(safe-area-inset-bottom)); overflow-y: auto;
+  display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 12px; background: rgba(0, 0, 0, 0.45);
+}
+.touch-menu-item {
+  min-width: 150px; padding: 10px 14px; border: 1px solid rgba(255, 255, 255, 0.3); border-radius: 8px; text-align: left;
+  font: 600 15px/1.2 system-ui, sans-serif; color: #fff; background: rgba(30, 30, 30, 0.55);
+}
+.touch-menu-item.held { background: rgba(200, 40, 20, 0.7); }
+/* Phones: no scrolling, zoom, selection or callout on the race canvas. */
+.touch-ui #viewport { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.touch-ui body, body.touch-ui { overscroll-behavior: none; }

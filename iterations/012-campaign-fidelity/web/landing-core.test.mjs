@@ -34,3 +34,27 @@ test("zip mapper strips one wrapper folder decided by the first file", () => {
   assert.equal(m("app/GameData/Track/a.crp"), "GameData/Track/a.crp");
   assert.equal(m("app/.DS_Store"), null);
 });
+
+import { landingRoutes, storageCheck, GAME_STORAGE_BYTES } from "./landing-core.js";
+
+test("routes follow feature detection: iPhone-like (no picker, OPFS) keeps folder input and zip", () => {
+  const r = landingRoutes({ hasPicker: false, hasOpfs: true });
+  assert.deepEqual([r.pick, r.zip, r.folder], [false, true, true]);
+  assert.match(r.note, /this visit only/);
+});
+
+test("routes: desktop Chrome shows every route, no OPFS hides only the zip", () => {
+  const d = landingRoutes({ hasPicker: true, hasOpfs: true });
+  assert.deepEqual([d.pick, d.zip, d.folder], [true, true, true]);
+  const n = landingRoutes({ hasPicker: false, hasOpfs: false });
+  assert.deepEqual([n.pick, n.zip, n.folder], [false, false, true]);
+});
+
+test("storage check warns below about 520 MB but never on missing or implausible estimates", () => {
+  assert.equal(storageCheck({ quota: 400 * 1024 * 1024, usage: 0 }).ok, false);
+  assert.equal(storageCheck({ quota: 10 * GAME_STORAGE_BYTES, usage: 0 }).ok, true);
+  assert.equal(storageCheck({}).ok, true);
+  assert.equal(storageCheck(undefined).ok, true);
+  assert.equal(storageCheck({ quota: 5 * 1024 * 1024, usage: 0 }).ok, true); // implausible
+  assert.match(storageCheck({ quota: 400 * 1024 * 1024, usage: 0 }).text, /520 MB/);
+});

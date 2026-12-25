@@ -1,6 +1,8 @@
 import init, { create_viewer, EngineAudio, TyreAudio, MusicTrack, MusicDirector, RaceAnnouncer, engine_bank_for_sim, shell_profile_new, shell_profile_buy_356, shell_apply_event_result, shell_get_first_evolution_event, shell_get_first_factory_event, shell_get_dealership_catalog, parse_car_catalogue_json, shell_get_used_cars, shell_get_parts_catalog, shell_get_tournament_cups, shell_buy_car, shell_sell_car, shell_buy_part, shell_repair_car, shell_get_factory_missions, shell_complete_factory_mission, fe_parse_layout, fe_decode_fsh, fe_parse_font, fe_parse_strings, fe_track_catalog_json, fe_event_infos_json, fe_quick_race_cars_json, fe_pick_opponents_json } from "./package/viewer_impl.js";
 import { ServerSource, FilesSource } from "./game-source.js";
 import { showLanding } from "./landing.js";
+import { AudioRecovery } from "./game-audio.js";
+import { TouchControls, mergeAxis } from "./touch-controls.js";
 import { missingRequired } from "./landing-core.js";
 import { runCompatCheck } from "./compat-ui.js";
 import { carClickZone, carPartMs, ZONE_CHANNEL } from "./fe-car-click.js";
@@ -491,6 +493,9 @@ class SoundManager {
       try {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         this.ctx = new AudioCtx();
+        // iOS: play through the mute switch like a media player (Safari 16.4+).
+        try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch {}
+        audioRecovery?.attach(this.ctx);
       } catch {}
     }
     if (this.ctx && this.ctx.state === "suspended") {
@@ -501,6 +506,15 @@ class SoundManager {
   stop() {
     engineSound.deactivate();
     tyreSound.deactivate();
+  }
+
+  // Drop a context that stays unusable after the page returned (A321). Nodes and buffers
+  // follow the new context (gainCtx/busCtx/buf.__ctx checks).
+  recreate() {
+    const old = this.ctx;
+    this.ctx = null;
+    try { old?.close?.().catch(() => {}); } catch {}
+    this.init();
   }
 
   playCue(freq, durationMs) {
@@ -533,6 +547,23 @@ class SoundManager {
 }
 
 const soundManager = new SoundManager();
+
+// Resume and restart the audio after the page returned from the background (A321).
+const audioRecovery = new AudioRecovery({
+  ctx: () => soundManager.ctx,
+  recreate: () => soundManager.recreate(),
+  visible: () => document.visibilityState !== "hidden",
+  setTimer: (fn, ms) => setTimeout(fn, ms),
+  clearTimer: id => clearTimeout(id),
+  restart: () => {
+    // The queued music sources belong to the interrupted clock: play the track again from its
+    // start (the director still owns pattern and level); engine/tyre voices re-arm next frame.
+    engineSound.deactivate();
+    tyreSound.deactivate();
+    const stream = gameAudio?.stream;
+    if (stream && stream.file >= 0) stream.start(stream.file);
+  },
+});
 
 // --- Original music and race speech (docs/re/music.md, docs/re/audio.md "race speech") ---
 // The wasm MusicDirector runs the original player (Music_Play 0x4ae4d0, Music_Tick 0x4ad9c0);
@@ -1624,13 +1655,15 @@ function showBriefing(eventData) {
 
 // Wire up Toolbar & Career Buttons
 // Browsers only allow audio after a user gesture: start it on the first click or key.
+// The listeners stay: a later gesture also resumes a context the browser interrupted (A321).
 const startAudioOnGesture = () => {
   if (soundManager.enabled) soundManager.init();
-  window.removeEventListener("pointerdown", startAudioOnGesture, true);
-  window.removeEventListener("keydown", startAudioOnGesture, true);
+  audioRecovery.gesture();
 };
-window.addEventListener("pointerdown", startAudioOnGesture, true);
-window.addEventListener("keydown", startAudioOnGesture, true);
+for (const type of ["pointerdown", "touchend", "keydown"]) window.addEventListener(type, startAudioOnGesture, true);
+document.addEventListener("visibilitychange", () => audioRecovery.returned());
+window.addEventListener("pageshow", () => audioRecovery.returned());
+window.addEventListener("focus", () => audioRecovery.returned());
 
 // Music level 0..127 (Audio.MusicLevel; playlist volume 80 × level >> 7, 0x4a82f0).
 const musicLevelInput = document.querySelector("#musicLevel");
@@ -1980,6 +2013,24 @@ function pauseLive() {
   if (!viewer || frontEnd?.visible || !viewer.is_drive_mode?.() || !viewer.has_car?.()) return false;
   const phase = viewer.get_race_phase?.() ?? 0;
   return phase === 1 || phase === 2;
+}
+
+// Touch driving overlay (web/touch-controls.js, A321): back = Esc, camera = C, pause = the pause menu.
+const touchControls = (() => {
+  try {
+    return new TouchControls(document.querySelector(".viewport-wrapper") ?? document.body, {
+      back: () => onKeyDown({ code: "Escape", repeat: false, preventDefault() {}, shiftKey: false }),
+      camera: () => { if (viewer?.is_drive_mode?.() && viewer.has_car?.()) { cycleCarCamera(); queueFrame(); } },
+      pause: () => openPause(),
+    });
+  } catch (error) {
+    console.warn("touch controls unavailable:", error);
+    return null;
+  }
+})();
+
+function touchLive() {
+  return pauseLive() && !pauseMenu.isOpen && !replayRunning && !raceSummary.isOpen;
 }
 
 function pauseSync() {
@@ -3276,6 +3327,7 @@ function drawRaceHud(dt) {
 
 function clearNavigation() {
   activeKeys.clear();
+  touchControls?.clear();
   velForward = 0;
   velRight = 0;
   velZoom = 0;
@@ -3302,19 +3354,23 @@ function updateNavigation(dt) {
     return;
   }
   if (isDriveCar) {
+    // A pressed key overrides the analog touch stick on that axis (A321).
+    const touch = touchControls?.input ?? { steer: 0, throttle: 0, handbrake: false, lookBehind: false };
     let throttle = 0;
     if (activeKeys.has("KeyW") || activeKeys.has("ArrowUp")) throttle += 1.0;
     if (activeKeys.has("KeyS") || activeKeys.has("ArrowDown")) throttle -= 1.0;
+    throttle = mergeAxis(throttle, touch.throttle);
 
     let steer = 0;
     if (activeKeys.has("KeyA") || activeKeys.has("ArrowLeft")) steer -= 1.0;
     if (activeKeys.has("KeyD") || activeKeys.has("ArrowRight")) steer += 1.0;
+    steer = mergeAxis(steer, touch.steer);
 
-    const handbrake = activeKeys.has("Space");
+    const handbrake = activeKeys.has("Space") || touch.handbrake;
     // Look behind while B is held; the original Key getter (0x411c20) reads the unmodified
     // binding as released while Shift is down (camera::input, verified).
     const shift = activeKeys.has("ShiftLeft") || activeKeys.has("ShiftRight");
-    viewer.set_look_behind?.(activeKeys.has("KeyB") && !shift);
+    viewer.set_look_behind?.((activeKeys.has("KeyB") && !shift) || touch.lookBehind);
 
     viewer.update_car(dt, throttle, steer, handbrake);
 
@@ -3587,9 +3643,18 @@ function updateNavigation(dt) {
   }
 }
 
+// Render resolution: the device pixel ratio, capped at 2 on touch devices (phones have 3x panels
+// and a heavy scene); `?dpr=N` overrides (A321).
+function renderScale() {
+  const dpr = window.devicePixelRatio || 1;
+  const q = Number(new URLSearchParams(location.search).get("dpr"));
+  if (q > 0) return q;
+  return touchControls?.touchDevice ? Math.min(dpr, 2) : dpr;
+}
+
 function resizeCanvas() {
   const rect = canvas.getBoundingClientRect();
-  const scale = window.devicePixelRatio || 1;
+  const scale = renderScale();
   const width = Math.max(1, Math.round(rect.width * scale));
   const height = Math.max(1, Math.round(rect.height * scale));
   if (canvas.width !== width || canvas.height !== height) {
@@ -3603,8 +3668,10 @@ function resizeCanvas() {
   if (frontEnd) frontEnd.resize(width, height);
 }
 
+let frameMs = 0; // smoothed frame time for the debug panel
 function animate(now = 0) {
   resizeCanvas();
+  touchControls?.sync(touchLive());
   if (pauseMenu.isOpen) pauseDraw();
   applyPendingCamera();
   if (frontEnd?.visible) {
@@ -3617,6 +3684,7 @@ function animate(now = 0) {
     const dt = Math.min((now - lastTime) / 1000, 0.1);
     updateNavigation(dt);
   }
+  if (lastTime > 0 && now > lastTime) frameMs += (Math.min(now - lastTime, 250) - frameMs) * 0.05;
   lastTime = now;
   updateDebugPanel();
 
@@ -3689,6 +3757,8 @@ window.__nfs = {
   get ready() { return debugReady && !debugPendingCamera; },
   get error() { return debugError; },
   get viewer() { return viewer; },
+  get audioContext() { return soundManager.ctx; },
+  get frontEnd() { return frontEnd; },
   get hud() { return raceHud; },
   get frontEnd() { return frontEnd; },
   // Front-end button actions as the layout buttons send them (e.g. "PLAYGAME" = RACE).
@@ -3816,6 +3886,7 @@ function updateDebugPanel() {
     `Shift+B boxes ${onOff(viewer.is_collision_boxes?.())}`,
     `Y reflection ${onOff(carReflection)}`,
     `H HUD ${onOff(hudVisible)}`,
+    `${Math.round(frameMs)} ms/frame, ${canvas.width}x${canvas.height}`,
     `hit: ${viewer.object_hit_report?.() || "-"}`,
     ...weatherReadout(),
     `N env: ${viewer.env_map_report?.() || "-"}`,

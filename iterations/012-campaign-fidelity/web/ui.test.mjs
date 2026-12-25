@@ -6,6 +6,8 @@ import { PauseMenu, drawPauseMenu, CODE as PAUSE_CODE_VALUES } from "./pause-men
 import { HudOptions } from "./hud-options.js";
 import { parseHudFiles, selectConfig, hudPreviewDraws } from "./race-hud-core.js";
 import { RaceSummary, drawRaceSummary, summaryModel } from "./race-summary.js";
+import { AudioRecovery } from "./game-audio.js";
+import { TouchControls, mergeAxis } from "./touch-controls.js";
 
 class Element {
   constructor() {
@@ -52,6 +54,8 @@ const context = vm.createContext({
   PauseMenu, drawPauseMenu, PAUSE_CODE: PAUSE_CODE_VALUES, // main.js imports of ./pause-menu.js
   HudOptions, parseHudFiles, selectConfig, hudPreviewDraws, // ./hud-options.js, ./race-hud-core.js
   RaceSummary, drawRaceSummary, summaryModel, // and of ./race-summary.js
+  AudioRecovery, // ./game-audio.js
+  TouchControls, mergeAxis, // ./touch-controls.js
 });
 const source = readFileSync(new URL("main.js", import.meta.url), "utf8")
   .replace(/^import .*;\r?\n/gm, "")

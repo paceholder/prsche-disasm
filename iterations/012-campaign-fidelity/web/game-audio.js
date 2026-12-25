@@ -131,3 +131,84 @@ export class RaceEvents {
     return out;
   }
 }
+
+// Audio recovery after the page was in the background (web plumbing, A321; the original has no
+// such case). iOS leaves the AudioContext "suspended" or "interrupted"; resume() must be retried
+// on the next gesture and, when it does not take within `timeoutMs` while the page is visible,
+// the context is recreated. Whenever the context runs again after an interruption `restart()`
+// replays the music stream (the queued sources are stale) and re-arms the engine/tyre voices.
+// host: { ctx(), recreate(), restart(), visible(), setTimer(fn, ms), clearTimer(id) }.
+export const AUDIO_RECREATE_MS = 2000;
+
+export class AudioRecovery {
+  constructor(host, timeoutMs = AUDIO_RECREATE_MS) {
+    this.host = host;
+    this.timeoutMs = timeoutMs;
+    this.everRan = false;
+    this.pending = false; // interrupted, restart owed once running again
+    this.timer = null;
+    this.attached = null;
+    this.recreated = 0;
+  }
+
+  // Watch a context (call again after a recreate).
+  attach(ctx) {
+    if (!ctx || this.attached === ctx) return;
+    this.attached = ctx;
+    if (ctx.state === "running") this.everRan = true;
+    ctx.onstatechange = () => this.stateChanged();
+  }
+
+  stateChanged() {
+    const ctx = this.host.ctx();
+    if (!ctx) return;
+    if (ctx.state === "running") {
+      this.clearTimer();
+      this.everRan = true;
+      if (this.pending) { this.pending = false; this.host.restart(); }
+    } else if (this.everRan) {
+      this.pending = true;
+      if (this.host.visible()) this.tryResume();
+    }
+  }
+
+  // visibilitychange (visible), pageshow, focus.
+  returned() {
+    const ctx = this.host.ctx();
+    if (!ctx || !this.host.visible()) return;
+    this.attach(ctx);
+    if (ctx.state === "running") return;
+    if (this.everRan) this.pending = true;
+    this.tryResume();
+  }
+
+  // pointerdown / touchend / keydown: a gesture may be what lets resume() succeed.
+  gesture() {
+    const ctx = this.host.ctx();
+    if (!ctx) return;
+    this.attach(ctx);
+    if (ctx.state !== "running") this.tryResume(true);
+  }
+
+  tryResume(fromGesture = false) {
+    const ctx = this.host.ctx();
+    if (!ctx) return;
+    try { Promise.resolve(ctx.resume()).catch(() => {}); } catch { /* synchronous failure */ }
+    if (!fromGesture && this.timer === null) {
+      this.timer = this.host.setTimer(() => {
+        this.timer = null;
+        const now = this.host.ctx();
+        if (now && now.state !== "running" && this.host.visible() && this.everRan) {
+          this.recreated++;
+          this.host.recreate();
+          this.attach(this.host.ctx());
+          this.pending = true; // the new context starts suspended; the next gesture runs it
+        }
+      }, this.timeoutMs);
+    }
+  }
+
+  clearTimer() {
+    if (this.timer !== null) { this.host.clearTimer(this.timer); this.timer = null; }
+  }
+}
