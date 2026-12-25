@@ -109,6 +109,40 @@ pub fn start_node(nodes: &TrackNodes, trigger: [f32; 3]) -> i32 {
     nodes.locate(trigger, 1)
 }
 
+/// Nodes ahead of the start for grid value `grid` of `racers` cars (`FUN_00410580`, recorded):
+/// `(racers - grid)·3 + 1` with more than 2 racers, else 1 (one node for both of two racers).
+/// `derby_numcars`: FEGAME_TYPE `[0x6573e8]` 3 with DERBY `[0x657400]` set gives
+/// `(racers - grid - 1)·(0xea / NUMCARS) + 1`.
+pub fn grid_ahead(racers: i32, grid: i32, derby_numcars: Option<i32>) -> i32 {
+    match derby_numcars {
+        Some(numcars) => (racers - grid - 1) * (0xea / numcars) + 1,
+        None if racers > 2 => (racers - grid) * 3 + 1,
+        None => 1,
+    }
+}
+
+/// Right side of the grid node: odd grid values, flipped with REVERSE (`+0xeac · [0x5e753c]`
+/// = -1; `0x5e753c` = 1 from `0x40e650`'s init 0x40e670, `+0xeac` = -1 with REVERSE).
+pub fn grid_right(grid: i32, reverse: bool) -> bool {
+    (grid & 1 == 1) != reverse
+}
+
+/// Lateral offset on the grid node (`FUN_00410580`, recorded). `lanes`, `widths`: the node's
+/// `+0x38/+0x3c` and `+0x48/+0x4c`. `node1_has_lanes`: `FUN_0040e650` (node 1 `+0x38` != 0)
+/// selects half the side width; without lanes on node 1 the lane-count variant.
+pub fn grid_lateral(lanes: [i32; 2], widths: [f32; 2], node1_has_lanes: bool, right: bool) -> f32 {
+    if node1_has_lanes {
+        return if right { widths[1] * 0.5 } else { widths[0] * -0.5 };
+    }
+    // x87: the products and the difference stay in extended precision (f64 here).
+    let (l, r) = (lanes[0] as f64, lanes[1] as f64);
+    let (wl, wr) = (widths[0] as f64, widths[1] as f64);
+    let total = wr * r + wl * l;
+    let centre = total * 0.5 - wl * l;
+    let lane = total / (r + l);
+    (if right { centre + lane } else { centre - lane }) as f32
+}
+
 /// `FUN_00410580` + `Car_PlaceOnNode` for grid value `grid` of `racers` cars. `linear` is
 /// LINEAR_TRACK `[0x657494]` (point to point).
 pub fn slot(
@@ -126,27 +160,15 @@ pub fn slot(
     } else {
         start
     };
-    let ahead = if racers > 2 { (racers - grid) * 3 + 1 } else { 1 };
-    let node = nodes.step(first, ahead * dir, -1);
+    let node = nodes.step(first, grid_ahead(racers, grid, None) * dir, -1);
     let n = &nodes.nodes[node as usize];
-    let mut right = grid & 1 == 1;
-    if reverse {
-        right = !right;
-    }
-    // Lane widths of the two sides (`+0x48/+0x4c`); `FUN_0040e650` selects the lane-count
-    // variant when node 1 has no lanes.
-    let lateral = if nodes.nodes.get(1).is_some_and(|m| m.lanes_38[0] == 0) {
-        let (l, r) = (n.lanes_38[0] as f32, n.lanes_38[1] as f32);
-        let (wl, wr) = (n.lane_width_48[0], n.lane_width_48[1]);
-        let total = wr * r + wl * l;
-        let centre = total * 0.5 - wl * l;
-        let lane = total / (r + l);
-        if right { centre + lane } else { centre - lane }
-    } else if right {
-        n.lane_width_48[1] * 0.5
-    } else {
-        n.lane_width_48[0] * -0.5
-    };
+    let node1_has_lanes = !nodes.nodes.get(1).is_some_and(|m| m.lanes_38[0] == 0);
+    let lateral = grid_lateral(
+        [n.lanes_38[0], n.lanes_38[1]],
+        n.lane_width_48,
+        node1_has_lanes,
+        grid_right(grid, reverse),
+    );
     // `Car_PlaceOnNode` negates the frame's lateral and forward with REVERSE.
     let side = lateral * dir as f32;
     let position = [0, 1, 2].map(|k| n.pos_04[k] + n.lateral_28[k] * side + n.up_10[k] * 0.5);
