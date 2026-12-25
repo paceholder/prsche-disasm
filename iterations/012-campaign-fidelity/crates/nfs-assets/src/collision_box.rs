@@ -66,10 +66,19 @@ fn part_vertices(pr: &Entry, vt: &Entry, out: &mut Vec<[f32; 3]>) -> Result<(), 
             Some(u32le(d, ib + row as usize * 8 + 4)? as usize)
         };
         for n in 0..pr.count {
-            let ix = off.map_or(n, |off| raw[off + n] as usize) + adjust;
+            let ix = match off {
+                None => n,
+                Some(off) => {
+                    let at = off.checked_add(n).ok_or("part index offset overflow")?;
+                    usize::from(*raw.get(at).ok_or("part index offset outside the data rows")?)
+                }
+            }
+            .checked_add(adjust)
+            .ok_or("part vertex index overflow")?;
+            let base = ix.checked_mul(16).ok_or("part vertex offset overflow")?;
             let mut p = [0.; 3];
             for (k, v) in p.iter_mut().enumerate() {
-                *v = f32le(&vt.data, ix * 16 + k * 4)?;
+                *v = f32le(&vt.data, base.saturating_add(k * 4))?;
             }
             out.push(p);
         }
@@ -166,6 +175,31 @@ mod tests {
             .join(format!("{car}.crp"));
         let data = std::fs::read(path).ok()?;
         Some(nfs_formats::parse_crp(&data).expect("installed car CRP parses"))
+    }
+
+    fn entry(tag: &str, count: usize, data: Vec<u8>) -> Entry {
+        Entry { tag: tag.into(), index: 0, count, offset: 0, data, children: Vec::new() }
+    }
+
+    /// A part whose index-row offset points past its data rows (another game version, or a
+    /// damaged file) is an error, not an out-of-bounds panic.
+    #[test]
+    fn part_with_row_offset_outside_the_data_is_an_error() {
+        let mut d = vec![0u8; 74];
+        d[40..44].copy_from_slice(&1u32.to_le_bytes()); // one index row
+        d[44..48].copy_from_slice(&1u32.to_le_bytes()); // one data row
+        d[48 + 14..48 + 16].copy_from_slice(&0u16.to_le_bytes()); // uses data row 0
+        d[64 + 4..64 + 8].copy_from_slice(&0x00ff_ffffu32.to_le_bytes()); // its offset
+        let pr = entry("pr", 2, d);
+        let vt = entry("vt", 0, vec![0u8; 32]);
+        let mut out = Vec::new();
+        assert!(part_vertices(&pr, &vt, &mut out).is_err());
+
+        // A vertex index beyond `vt` is the existing bounds error.
+        let mut d = pr.data.clone();
+        d[64 + 4..64 + 8].copy_from_slice(&0u32.to_le_bytes());
+        d[72] = 200;
+        assert!(part_vertices(&entry("pr", 2, d), &vt, &mut out).is_err());
     }
 
     #[test]

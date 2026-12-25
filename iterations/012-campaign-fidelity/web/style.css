@@ -1159,3 +1159,22 @@ body:not(.menu-hidden) #menuButton {
   z-index: 30;
 }
 .debug-panel.original { border-left-color: #ef4444; }
+
+/* Landing and compatibility panels (static host, OpenSpec portable-package). */
+img[data-src]:not([src]) { visibility: hidden; }
+.overlay-panel { position: fixed; inset: 0; z-index: 10000; display: flex; align-items: center; justify-content: center;
+  background: #0b0c0e; color: #eee; font: 15px/1.45 system-ui, sans-serif; padding: 16px; overflow: auto; }
+.overlay-panel[hidden] { display: none; }
+.overlay-card { max-width: 640px; width: 100%; background: #16181c; border: 1px solid #444; border-radius: 8px; padding: 20px 24px; }
+.overlay-card h1 { margin: 0 0 8px; font-size: 22px; }
+.overlay-card .note { color: #aaa; font-size: 13px; }
+.overlay-card .route { margin: 14px 0; padding-top: 10px; border-top: 1px solid #333; }
+.overlay-card button { background: #b01820; color: #fff; border: 0; padding: 8px 14px; border-radius: 4px; cursor: pointer; margin-right: 8px; }
+.overlay-card button.btn-subtle { background: #333; }
+.overlay-card .status { min-height: 1.4em; color: #9cd; }
+.overlay-card .missing { color: #f99; }
+.overlay-card textarea { width: 100%; height: 160px; background: #0c0d0f; color: #ddd; border: 1px solid #444; font: 12px monospace; }
+
+/* The legacy HTML shell (#menu, "Menu" button) is hidden everywhere: the game UI is the original front
+   end on canvas. Only an explicit ?shell=web (debug) brings it back (body.web-shell). */
+body:not(.web-shell) #menu, body:not(.web-shell) #menuButton { display: none !important; }

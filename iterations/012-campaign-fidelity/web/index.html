@@ -4,12 +4,49 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" href="data:," />
+    <!-- "auto": probe the dev server (/api/game-files). tools/package-web.sh sets "static" (no probe, no 404 in the console). -->
+    <meta name="nfs5-host" content="auto" />
+    <!-- Manifest of the known game version; tools/package-web.sh --manifest sets it to "game-manifest.tsv". Empty: no check, no request. -->
+    <meta name="nfs5-manifest" content="" />
     <title>Porsche Unleashed — просмотр моделей и трасс</title>
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body>
     <!-- Covers the web shell until boot decides between the original front end and it. -->
     <div id="debugPanel" class="debug-panel" hidden></div>
+    <!-- Static host: where the game files come from (web/landing.js). Hidden when the dev server answers. -->
+    <div id="landing" class="overlay-panel" hidden>
+      <div class="overlay-card">
+        <h1>NFS Porsche Unleashed</h1>
+        <p>This engine needs your own copy of the game files. They are read locally by your browser and are not uploaded.</p>
+        <p id="landingBrowserNote" class="note"></p>
+        <div id="landingRemembered" hidden>
+          <p id="landingRememberedName"></p>
+          <button id="landingUseRemembered" type="button">Use remembered folder</button>
+          <button id="landingForget" type="button" class="btn-subtle">Forget</button>
+        </div>
+        <div class="route">
+          <button id="landingPick" type="button">Choose game folder (remember it)</button>
+          <p class="note">The folder that contains GameData and FEData. The browser remembers it and asks for permission again on your next visit.</p>
+        </div>
+        <div id="landingZipBox" class="route">
+          <label>Import a zip once (then no folder is needed):
+            <input id="landingZip" type="file" accept=".zip" /></label>
+          <progress id="landingProgress" max="1" hidden></progress>
+          <div id="landingImported" hidden>
+            <button id="landingUseImported" type="button">Use imported copy</button>
+            <button id="landingResetImported" type="button" class="btn-subtle">Delete copy</button>
+          </div>
+        </div>
+        <div class="route">
+          <label>Fallback, this tab only:
+            <input id="landingFolder" type="file" webkitdirectory multiple /></label>
+        </div>
+        <p id="landingStatus" class="status" role="status"></p>
+        <div id="landingMissing" class="missing" hidden></div>
+      </div>
+    </div>
+    <div id="compat" class="overlay-panel" hidden></div>
     <div id="bootCover" style="position:fixed;inset:0;background:#000;z-index:9999"></div>
     <main class="viewer">
       <section id="menu" class="porsche-shell" aria-label="Игровая оболочка Porsche Unleashed">
@@ -20,7 +57,7 @@
             <span class="shell-series-sub">PORSCHE UNLEASHED</span>
           </div>
           <div class="shell-brand-center">
-            <img src="./assets/porsche_0000.png" class="porsche-brand-logo" alt="PORSCHE" />
+            <img data-src="./assets/porsche_0000.png" class="porsche-brand-logo" alt="PORSCHE" />
             <div class="brand-red-divider"></div>
           </div>
           <div class="shell-profile-box">
@@ -212,7 +249,7 @@
             <div class="fe-briefing-panel fe-briefing-panel-left" aria-hidden="true"></div>
             <div class="briefing-header-bar">
               <div class="briefing-brand-group">
-                <img src="./assets/porsche_0000.png" class="briefing-porsche-logo" alt="Porsche" />
+                <img data-src="./assets/porsche_0000.png" class="briefing-porsche-logo" alt="Porsche" />
                 <span id="briefingCategoryBadge" class="briefing-category-badge"></span>
               </div>
               <span id="briefingTrackFacility" class="briefing-brand-badge"></span>
@@ -223,11 +260,11 @@
               <!-- Factory mission imagery from the original resources. -->
               <div class="briefing-visual-col">
                 <div class="instructor-photo-frame">
-                  <img id="briefingInstructorImg" src="./assets/people_rolp.png" alt="Rolf" class="instructor-photo-img" />
+                  <img id="briefingInstructorImg" data-src="./assets/people_rolp.png" alt="Rolf" class="instructor-photo-img" />
                   <div id="briefingInstructorName" class="instructor-nameplate">ROLF · CHIEF TEST PILOT</div>
                 </div>
                 <div class="mission-schematic-frame">
-                  <img id="briefingMapImg" src="./assets/map_0m01.png" alt="Mission Schematic" class="mission-schematic-img" />
+                  <img id="briefingMapImg" data-src="./assets/map_0m01.png" alt="Mission Schematic" class="mission-schematic-img" />
                   <div class="schematic-caption">КАРТА ЗАДАНИЯ</div>
                 </div>
               </div>
@@ -241,7 +278,7 @@
 
                 <div class="briefing-car-card">
                   <div class="car-card-header">
-                    <img src="./assets/logos_911.png" class="car-card-badge-img" alt="Badge" onerror="this.style.display='none'" />
+                    <img data-src="./assets/logos_911.png" class="car-card-badge-img" alt="Badge" onerror="this.style.display='none'" />
                     <span id="briefingCarTitle" class="car-card-name">PORSCHE BOXSTER (986)</span>
                     <span id="briefingTrackCar" style="display:none;"></span>
                   </div>

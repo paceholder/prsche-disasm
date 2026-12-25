@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+from urllib.parse import unquote
 
 
 class ViewerServer(ThreadingHTTPServer):
@@ -98,7 +99,8 @@ class Handler(SimpleHTTPRequestHandler):
         return True
 
     def translate_path(self, path):
-        clean_path = path.split('?', 1)[0].split('#', 1)[0]
+        # Percent-escapes (%20 in FEData/Controls names) must be decoded before the file lookup.
+        clean_path = unquote(path.split('?', 1)[0].split('#', 1)[0])
         if self.ui_assets_dir and clean_path.startswith('/assets/'):
             target = (self.ui_assets_dir / clean_path[len('/assets/'):]).resolve()
             if self.ui_assets_dir in target.parents and target.is_file():

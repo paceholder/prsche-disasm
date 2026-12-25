@@ -1,4 +1,8 @@
 import init, { create_viewer, EngineAudio, TyreAudio, MusicTrack, MusicDirector, RaceAnnouncer, engine_bank_for_sim, shell_profile_new, shell_profile_buy_356, shell_apply_event_result, shell_get_first_evolution_event, shell_get_first_factory_event, shell_get_dealership_catalog, parse_car_catalogue_json, shell_get_used_cars, shell_get_parts_catalog, shell_get_tournament_cups, shell_buy_car, shell_sell_car, shell_buy_part, shell_repair_car, shell_get_factory_missions, shell_complete_factory_mission, fe_parse_layout, fe_decode_fsh, fe_parse_font, fe_parse_strings, fe_track_catalog_json, fe_event_infos_json, fe_quick_race_cars_json, fe_pick_opponents_json } from "./package/viewer_impl.js";
+import { ServerSource, FilesSource } from "./game-source.js";
+import { showLanding } from "./landing.js";
+import { missingRequired } from "./landing-core.js";
+import { runCompatCheck } from "./compat-ui.js";
 import { carClickZone, carPartMs, ZONE_CHANNEL } from "./fe-car-click.js";
 import { PauseMenu, drawPauseMenu, CODE as PAUSE_CODE } from "./pause-menu.js";
 import { HudOptions } from "./hud-options.js";
@@ -650,7 +654,7 @@ class GameAudio {
     this.stream = new MusicStream(this);
     this.musicToc = null;
     this.musicPath = null;
-    this.musicWhole = null; // archive bytes when the server ignores ranges
+    this.source = null; // the game source (web/game-source.js)
     this.fe = null;
     this.level = 127;
     this.screen = null; // ScreenMusic
@@ -690,14 +694,16 @@ class GameAudio {
     if (!on && this.speechSource) { try { this.speechSource.stop(); } catch {} }
   }
 
-  async init(files) {
+  async init(source) {
     try {
+      this.source = source;
       this.helpers = await import("./game-audio.js");
-      const find = re => files.find(p => re.test(p.replace(/\\/g, "/")));
+      const files = source.list();
+      const find = re => files.find(p => re.test(p));
       this.musicPath = find(/(^|\/)gamedata\/music\/zzzymus\.viv$/i);
       this.speechPath = find(/(^|\/)gamedata\/speech\/zzzxeng\.viv$/i);
       const fePath = find(/^fe\.txt$/i);
-      const feText = fePath ? await (await fetch("/game/" + fePath)).text() : "";
+      const feText = fePath ? new TextDecoder().decode(await source.read(fePath)) : "";
       this.fe = this.helpers.parseFeAudio(feText);
       let stored = NaN;
       try { stored = parseInt(localStorage.getItem("nfs5.musicLevel") ?? "", 10); } catch {}
@@ -711,25 +717,19 @@ class GameAudio {
       this.director = new MusicDirector(this.musicToc.map(e => e.name), this.level, (Date.now() >>> 0) || 1);
       this.director.set_random_playlist(this.fe.randomPlaylist);
       this.ready = true;
-      setInterval(() => this.tick(), this.helpers.MUSIC_TICK_MS);
+      this.tickTimer ??= setInterval(() => this.tick(), this.helpers.MUSIC_TICK_MS);
     } catch (error) {
       console.warn("Music unavailable:", error);
     }
   }
 
   async readRange(path, start, end) {
-    const resp = await fetch("/game/" + path.replace(/\\/g, "/"), { headers: { Range: `bytes=${start}-${end}` } });
-    if (!resp.ok) throw new Error(`${path}: HTTP ${resp.status}`);
-    const data = new Uint8Array(await resp.arrayBuffer());
-    if (resp.status === 206) return data;
-    this.musicWhole = data; // no range support: keep the whole archive
-    return data.subarray(start, end + 1);
+    return this.source.readRange(path, start, end);
   }
 
   async readMusicFile(file) {
     const e = this.musicToc[file];
     if (!e) throw new Error(`music file ${file}`);
-    if (this.musicWhole) return this.musicWhole.slice(e.offset, e.offset + e.size);
     return this.readRange(this.musicPath, e.offset, e.offset + e.size - 1);
   }
 
@@ -798,9 +798,7 @@ class GameAudio {
     if (this.announcer || this.speechLoading || !this.speechPath) return this.speechLoading;
     this.speechLoading = (async () => {
       try {
-        const resp = await fetch("/game/" + this.speechPath.replace(/\\/g, "/"));
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const bytes = new Uint8Array(await resp.arrayBuffer());
+        const bytes = await this.source.read(this.speechPath);
         this.announcer = RaceAnnouncer.load(bytes, this.fe?.speechLevel ?? 127, (Date.now() >>> 0) || 1);
       } catch (error) {
         console.warn("Race speech unavailable:", error);
@@ -2151,10 +2149,17 @@ const experimentalPort = () => Boolean(viewer?.experimental_original_port_enable
 // Car sphere-map reflection (approximation A71): on by default, Y or ?reflection=0 turns it off.
 let carReflection = !(typeof location !== "undefined" && typeof URLSearchParams !== "undefined"
   && new URLSearchParams(location.search).get("reflection") === "0");
-let selectedFiles = [];
+// The game source (web/game-source.js): dev server, picked files, directory handle or OPFS.
+let gameSource = null;
+// The legacy web shell's ./assets/*.png come only from the dev server (derived original UI images);
+// a static host has none and hides those elements (A320).
+let shellAssets = false;
+function enableShellAssets() {
+  shellAssets = true;
+  for (const img of document.querySelectorAll("img[data-src]")) img.src = img.dataset.src;
+}
 let localGameAvailable = false;
-let localGameFiles = [];
-let useCustomFiles = false;
+let localGameFiles = []; // gameSource.list(): relative paths
 
 let dragging = false;
 let lastPointer = null;
@@ -2172,31 +2177,16 @@ function queueFrame() {
   needsFrame = true;
 }
 
-function selectedName(file) {
-  return file.webkitRelativePath || file.name;
-}
-
 function updateSourceUI() {
   if (!sourceBadge) return;
-  if (useCustomFiles && selectedFiles.length > 0) {
-    sourceBadge.textContent = "Пользовательские файлы";
-    sourceBadge.classList.add("custom");
-    if (resetSourceButton && localGameAvailable) {
-      resetSourceButton.style.display = "inline-flex";
-    }
-  } else if (localGameAvailable) {
-    sourceBadge.textContent = "local/game";
-    sourceBadge.classList.remove("custom");
-    if (resetSourceButton) {
-      resetSourceButton.style.display = "none";
-    }
+  if (gameSource) {
+    sourceBadge.textContent = gameSource.label;
+    sourceBadge.classList.toggle("custom", gameSource.kind !== "server");
   } else {
     sourceBadge.textContent = "Файлы не выбраны";
     sourceBadge.classList.remove("custom");
-    if (resetSourceButton) {
-      resetSourceButton.style.display = "none";
-    }
   }
+  if (resetSourceButton) resetSourceButton.style.display = "none";
 }
 
 function scanLocalGameCatalog() {
@@ -2214,26 +2204,26 @@ function scanLocalGameCatalog() {
     .sort();
 }
 
+// Dev server (/api/game-files + /game/): the default source when it answers.
 async function checkLocalGame() {
-  try {
-    const res = await fetch("/api/game-files");
-    if (!res.ok) return false;
-    const files = await res.json();
-    if (Array.isArray(files) && files.length > 0) {
-      localGameFiles = files;
-      localGameAvailable = true;
-      if (!gameAudio.initStarted) { gameAudio.initStarted = true; gameAudio.init(files); }
-      if (!useCustomFiles) {
-        scanLocalGameCatalog();
-      }
-      updateSourceUI();
-      updateOptions();
-      return true;
-    }
-  } catch {
-    // Offline or server without /api/game-files
-  }
-  return false;
+  if (document.querySelector('meta[name="nfs5-host"]')?.content === "static") return false;
+  const source = await ServerSource.probe();
+  if (!source) return false;
+  useGameSource(source);
+  return true;
+}
+
+// Makes `source` the one place every game-file read goes through.
+function useGameSource(source) {
+  gameSource = source;
+  if (source.kind === "server") enableShellAssets();
+  localGameFiles = source.list();
+  localGameAvailable = localGameFiles.length > 0;
+  gameAudio.initStarted = true;
+  gameAudio.init(source);
+  scanLocalGameCatalog();
+  updateSourceUI();
+  updateOptions();
 }
 
 function updateOptions() {
@@ -2260,7 +2250,7 @@ function updateOptions() {
   }
 
   const combined = [...knownList, ...extraItems];
-  const hasSource = (useCustomFiles && selectedFiles.length > 0) || localGameAvailable;
+  const hasSource = localGameAvailable;
 
   for (const item of combined) {
     const opt = document.createElement("option");
@@ -2293,14 +2283,14 @@ function updateOptions() {
 modeSelect.addEventListener("change", () => {
   updateOptions();
   setStatus(`Режим: ${modeSelect.value === "track" ? "Трасса" : "Автомобиль"}.`);
-  const canLoad = (useCustomFiles && selectedFiles.length > 0) || localGameAvailable;
+  const canLoad = localGameAvailable;
   if (canLoad && viewer) {
     loadTarget();
   }
 });
 
 targetSelect.addEventListener("change", () => {
-  const canLoad = (useCustomFiles && selectedFiles.length > 0) || localGameAvailable;
+  const canLoad = localGameAvailable;
   if (canLoad && viewer) {
     loadTarget();
   }
@@ -2314,59 +2304,50 @@ topologyCheckbox.addEventListener("change", () => {
   }
 });
 
-function rememberFiles(files) {
-  selectedFiles = Array.from(files || []);
-  if (selectedFiles.length > 0) {
-    useCustomFiles = true;
-    const basenames = new Set(
-      selectedFiles.map((file) => selectedName(file).split(/[\\/]/).pop().toLowerCase())
-    );
-    availableCars = [...basenames]
-      .filter((name) => name.endsWith(".crp") && basenames.has(name.slice(0, -4) + ".tpg"))
-      .map((name) => name.slice(0, -4))
-      .sort();
+let gameStarted = false;
 
-    availableTracks = [...basenames]
-      .filter((name) => name.endsWith(".crp") && basenames.has(name.slice(0, -4) + ".fsh"))
-      .map((name) => name.slice(0, -4))
-      .sort();
-  } else if (localGameAvailable) {
-    useCustomFiles = false;
-    scanLocalGameCatalog();
+// A source chosen on the landing page: nothing starts while required files are missing.
+async function acceptSource(source) {
+  const missing = missingRequired(source);
+  if (missing.length) return missing;
+  useGameSource(source);
+  afterSource().catch(error => setStatus(error instanceof Error ? error.message : String(error)));
+  return [];
+}
+
+// Everything between "a source exists" and "the game starts".
+async function afterSource() {
+  // Never blocks for good: the panel offers "Continue anyway"; a debug autostart (?race=) does not wait.
+  await runCompatCheck(gameSource, { blocking: !new URLSearchParams(location.search).get("race") });
+  await startFromSource();
+}
+
+// Starts the game from the chosen source: autostart race, original front end or the web shell.
+async function startFromSource() {
+  const params = new URLSearchParams(location.search);
+  if (gameStarted) {
+    if (viewer) loadTarget();
+    return;
   }
+  gameStarted = true;
+  if (params.get("race")) await autostartRace(params);
+  else if (params.get("shell") !== "web") await startFrontEnd();
+  else await loadTarget();
+}
 
-  updateSourceUI();
-  updateOptions();
-  const count = selectedFiles.length;
-  setStatus(
-    count
-      ? `Выбрано файлов вручную: ${count}. Трасс: ${availableTracks.length}, Авто: ${availableCars.length}.`
-      : (localGameAvailable ? `Используются файлы из local/game (${availableTracks.length} трасс, ${availableCars.length} авто).` : "Файлы не выбраны.")
-  );
-
-  if (viewer && (availableTracks.length > 0 || availableCars.length > 0)) {
-    loadTarget();
+async function rememberFiles(files) {
+  const list = Array.from(files || []);
+  if (list.length === 0) {
+    setStatus("Файлы не выбраны.");
+    return;
   }
+  useGameSource(new FilesSource(list));
+  setStatus(`Выбрано файлов: ${list.length}. Трасс: ${availableTracks.length}, Авто: ${availableCars.length}.`);
+  if (viewer && (availableTracks.length > 0 || availableCars.length > 0)) await startFromSource();
 }
 
 folderInput.addEventListener("change", () => rememberFiles(folderInput.files));
 fileInput.addEventListener("change", () => rememberFiles(fileInput.files));
-
-if (resetSourceButton) {
-  resetSourceButton.addEventListener("click", () => {
-    useCustomFiles = false;
-    selectedFiles = [];
-    if (folderInput) folderInput.value = "";
-    if (fileInput) fileInput.value = "";
-    scanLocalGameCatalog();
-    updateSourceUI();
-    updateOptions();
-    setStatus(`Возврат к local/game (${availableTracks.length} трасс, ${availableCars.length} авто).`);
-    if (viewer) {
-      loadTarget();
-    }
-  });
-}
 
 function findTrackFilesFromCatalog(target, specificScn = null, reverse = false) {
   const matching = [];
@@ -2493,25 +2474,8 @@ function findCarFilesFromCatalog(target) {
 }
 
 async function fetchGameFiles(paths) {
-  const fetchPromises = paths.map(async (relPath) => {
-    const url = "/game/" + relPath.replace(/\\/g, "/");
-    const resp = await fetch(url);
-    if (!resp.ok) {
-      throw new Error(`Не удалось загрузить ${relPath}: HTTP ${resp.status}`);
-    }
-    const buf = await resp.arrayBuffer();
-    return {
-      name: relPath.replace(/\\/g, "/"),
-      data: new Uint8Array(buf),
-    };
-  });
-  const results = await Promise.all(fetchPromises);
-  const names = [];
-  const bytes = [];
-  for (const res of results) {
-    names.push(res.name);
-    bytes.push(res.data);
-  }
+  const names = paths.map(rel => rel.replace(/\\/g, "/"));
+  const bytes = await Promise.all(paths.map(rel => gameSource.read(rel)));
   return { names, bytes };
 }
 
@@ -2535,14 +2499,8 @@ function findSimResource(resources, simName, nameOf = value => value) {
 }
 
 async function loadCarSim(simName) {
-  let data;
-  if (useCustomFiles && selectedFiles.length > 0) {
-    const file = findSimResource(selectedFiles, simName, selectedName);
-    data = new Uint8Array(await file.arrayBuffer());
-  } else {
-    const path = findSimResource(localGameFiles, simName);
-    data = (await fetchGameFiles([path])).bytes[0];
-  }
+  const path = findSimResource(localGameFiles, simName);
+  const data = (await fetchGameFiles([path])).bytes[0];
   viewer.set_car_sim(data, simName);
   await loadCarAis();
 }
@@ -2554,17 +2512,9 @@ async function loadCarAis() {
   try {
     const model = String(viewer.car_ais_model() || "default").toLowerCase();
     for (const want of [`${model}.ais`, "default.ais"]) {
-      let data = null;
-      if (useCustomFiles && selectedFiles.length > 0) {
-        const file = selectedFiles.find(f => selectedName(f).split(/[\\/]/).pop().toLowerCase() === want);
-        if (file) data = new Uint8Array(await file.arrayBuffer());
-      } else {
-        const path = localGameFiles.find(p => p.split(/[\\/]/).pop().toLowerCase() === want
-          && /aicardata/i.test(p));
-        if (path) data = (await fetchGameFiles([path])).bytes[0];
-      }
-      if (data) {
-        viewer.set_car_ais(data);
+      const rel = `GameData/Simulation/AICarData/${want}`;
+      if (gameSource.has(rel)) {
+        viewer.set_car_ais(await gameSource.read(rel));
         return;
       }
     }
@@ -2580,16 +2530,7 @@ async function loadCarAis() {
 async function loadRaceCar(model, simName, bank = "", gauges = null, style = 0) {
   const target = model.toLowerCase();
   raceHudCarIndex = quickRaceCars.find(c => c.model_name.toLowerCase() === target)?.index ?? null;
-  let files;
-  if (useCustomFiles && selectedFiles.length > 0) {
-    const selected = selectedFiles.filter(file => {
-      const basename = selectedName(file).split(/[\\/]/).pop().toLowerCase();
-      return [`${target}.crp`, `${target}.tpg`, `${target}.clr`, 'carpart.dat', 'particle.dat'].includes(basename) || basename.endsWith('.fsh');
-    });
-    files = { names: selected.map(selectedName), bytes: await Promise.all(selected.map(async file => new Uint8Array(await file.arrayBuffer()))) };
-  } else {
-    files = await fetchGameFiles(findCarFilesFromCatalog(target));
-  }
+  const files = await fetchGameFiles(findCarFilesFromCatalog(target));
   if (!files.names.some(name => name.split(/[\\/]/).pop().toLowerCase() === `${target}.crp`)) {
     throw new Error(`Не найдена модель ${target}.crp.`);
   }
@@ -2619,21 +2560,11 @@ async function setCarGauges(model, simName, gauges) {
   }
 }
 
-// Bytes of one game file found by base name (preferring a path that contains `hint`).
-async function readGameFileByName(basename, hint = "") {
-  const want = basename.toLowerCase();
-  const base = value => value.split(/[\\/]/).pop().toLowerCase();
-  if (useCustomFiles && selectedFiles.length > 0) {
-    const matches = selectedFiles.filter(file => base(selectedName(file)) === want);
-    const file = matches.find(f => selectedName(f).toLowerCase().includes(hint)) || matches[0];
-    if (!file) throw new Error(`нет файла ${basename}`);
-    return { name: selectedName(file), data: new Uint8Array(await file.arrayBuffer()) };
-  }
-  const matches = localGameFiles.filter(path => base(path) === want);
-  const path = matches.find(p => p.toLowerCase().includes(hint)) || matches[0];
-  if (!path) throw new Error(`нет файла ${basename}`);
-  const fetched = await fetchGameFiles([path]);
-  return { name: fetched.names[0], data: fetched.bytes[0] };
+// Bytes of one game file by exact relative path (case-insensitive).
+async function readGameFile(rel) {
+  const path = gameSource?.resolve(rel);
+  if (!path) throw new Error(`нет файла ${rel}`);
+  return { name: path, data: await gameSource.read(path) };
 }
 
 // Loads the original engine sound of the race car (nfs5.car -> bank, <sim>.spl, <bank>.viv).
@@ -2644,10 +2575,10 @@ async function loadEngineSound(simName, recordBank = "") {
   try {
     const sim = String(simName || "").trim().replace(/\.sim$/i, "");
     if (!sim) throw new Error("не указан SIM автомобиля");
-    const car = await readGameFileByName("nfs5.car", "fedata");
+    const car = await readGameFile("FEData/Data/nfs5.car");
     const bank = recordBank || engine_bank_for_sim(car.data, sim);
-    const spl = await readGameFileByName(`${sim}.spl`, "sounds");
-    const viv = await readGameFileByName(`${bank}.viv`, "sounds");
+    const spl = await readGameFile(`GameData/Sounds/${sim}.spl`);
+    const viv = await readGameFile(`GameData/Sounds/${bank}.viv`);
     engineSound.load([spl.name, viv.name], [spl.data, viv.data], sim, bank);
     return "";
   } catch (error) {
@@ -2662,7 +2593,7 @@ async function loadEngineSound(simName, recordBank = "") {
 async function loadTyreSound() {
   tyreSound.unload();
   try {
-    const bank = await readGameFileByName("SND_coll.bnk", "sounds");
+    const bank = await readGameFile("GameData/Sounds/SND_coll.bnk");
     tyreSound.load([bank.name], [bank.data]);
     return "";
   } catch (error) {
@@ -2710,16 +2641,8 @@ function buildQuickRaceCars(records, installedModels, resources) {
 }
 
 async function loadCarCatalogueRecords() {
-  let bytes;
-  if (useCustomFiles && selectedFiles.length > 0) {
-    const file = selectedFiles.find(f => /(^|[\\/])nfs5\.car$/i.test(selectedName(f)));
-    if (!file) throw new Error('В выбранных файлах нет FEData/Data/nfs5.car.');
-    bytes = new Uint8Array(await file.arrayBuffer());
-  } else {
-    const path = localGameFiles.find(p => /(^|[\\/])fedata[\\/]data[\\/]nfs5\.car$/i.test(p));
-    if (!path) throw new Error('Не найден FEData/Data/nfs5.car.');
-    bytes = (await fetchGameFiles([path])).bytes[0];
-  }
+  const bytes = await readGamePath("FEData/Data/nfs5.car");
+  if (!bytes) throw new Error('Не найден FEData/Data/nfs5.car.');
   return JSON.parse(parse_car_catalogue_json(bytes));
 }
 
@@ -2739,8 +2662,7 @@ async function openQuickRace() {
   };
   populate(quickRaceTrack, availableTracks.map(id => [id, KNOWN_TRACKS.find(track => track.id === id)?.name || id]));
   try {
-    const resources = useCustomFiles ? selectedFiles.map(selectedName) : localGameFiles;
-    quickRaceCars = buildQuickRaceCars(await loadCarCatalogueRecords(), availableCars, resources);
+    quickRaceCars = buildQuickRaceCars(await loadCarCatalogueRecords(), availableCars, localGameFiles);
     populate(quickRaceCar, quickRaceCars.map(car => [car.id, car.display_name]));
     quickRaceStartBtn.disabled = !quickRaceCars.length || !availableTracks.length;
     if (quickRaceStartBtn.disabled) quickRaceStatus.textContent = 'Выберите папку игры с трассами, моделями и файлами физики автомобилей.';
@@ -2876,111 +2798,35 @@ async function loadTarget(specificScn = null, reverse = false) {
     setStatus("WebGPU еще не готов.");
     return false;
   }
-  const isCustom = useCustomFiles && selectedFiles.length > 0;
-  if (!isCustom && !localGameAvailable) {
+  if (!localGameAvailable) {
     setStatus("Выберите папку игры или файлы.");
     return false;
   }
 
   const isTrack = modeSelect.value === "track";
   const generation = ++loadGeneration;
-  const customFiles = [...selectedFiles];
   clearNavigation();
   const target = targetSelect.value.trim().toLowerCase() || (isTrack ? "skidpad" : "356a");
 
   loadButton.disabled = true;
   targetSelect.disabled = true;
-  const sourceText = isCustom ? "пользовательских файлов" : "local/game";
+  const sourceText = gameSource.label;
   setStatus(`Чтение файлов для ${isTrack ? "трассы" : "авто"} "${target}" из ${sourceText}...`);
 
   try {
     let names = [];
     let bytes = [];
 
-    if (isCustom) {
-      if (isTrack) {
-        for (const file of customFiles) {
-          const fullPath = selectedName(file).replace(/\\/g, "/").toLowerCase();
-          const basename = fullPath.split("/").pop();
-          const stem = basename.replace(/\.[^.]+$/, "");
-          const ext = basename.split(".").pop();
-
-          if (fullPath.includes("/sky/") && (ext === "fsh" || ext === "bin" || ext === "txt") && stem === target) {
-            names.push(selectedName(file));
-            bytes.push(new Uint8Array(await file.arrayBuffer()));
-            continue;
-          }
-          if (fullPath.includes("/sky/") || fullPath.includes("/sky new/")) continue;
-          if (fullPath.includes("/fedata/") || fullPath.includes("/trackart/") || fullPath.includes("/cardata/")) continue;
-
-          if (ext === "scn") {
-            if (basename === `${target}_${reverse ? "b" : "f"}start.scn`) {
-              names.push(selectedName(file));
-              bytes.push(new Uint8Array(await file.arrayBuffer()));
-              continue;
-            }
-            if (basename.includes("audio") || basename.includes("camera") || basename.includes("start")) {
-              continue;
-            }
-            if (specificScn) {
-              if (basename === specificScn.toLowerCase()) {
-                names.push(selectedName(file));
-                bytes.push(new Uint8Array(await file.arrayBuffer()));
-              }
-            } else {
-              if (stem.startsWith(target) && !stem.match(/_st\d+$/i)) {
-                names.push(selectedName(file));
-                bytes.push(new Uint8Array(await file.arrayBuffer()));
-              }
-            }
-            continue;
-          }
-
-          if (
-            [
-              `${target}.crp`,
-              `${target}.fsh`,
-              `${target}.env`,
-              `${target}.edg`,
-              `${target}.map`,
-              `${target}.jnc`,
-              "animdefs.txt",
-              `${target}0.lsp`,
-              `${target}1.lsp`,
-              `${target}.lsp`,
-            ].includes(basename)
-          ) {
-            names.push(selectedName(file));
-            bytes.push(new Uint8Array(await file.arrayBuffer()));
-          }
-        }
-      } else {
-        for (const file of customFiles) {
-          const basename = selectedName(file).split(/[\\/]/).pop().toLowerCase();
-          if (
-            ![`${target}.crp`, `${target}.tpg`, `${target}.clr`, "carpart.dat", "particle.dat"].includes(basename) &&
-            !basename.endsWith(".fsh")
-          ) {
-            continue;
-          }
-          names.push(selectedName(file));
-          bytes.push(new Uint8Array(await file.arrayBuffer()));
-        }
-      }
-    } else {
-      const paths = isTrack
-        ? findTrackFilesFromCatalog(target, specificScn, reverse)
-        : findCarFilesFromCatalog(target);
-
-      if (paths.length === 0) {
-        throw new Error(`Файлы для ${isTrack ? "трассы" : "авто"} "${target}" не найдены в local/game.`);
-      }
-
-      setStatus(`Загрузка ${paths.length} файлов для "${target}" по сети...`);
-      const fetched = await fetchGameFiles(paths);
-      names = fetched.names;
-      bytes = fetched.bytes;
+    const paths = isTrack
+      ? findTrackFilesFromCatalog(target, specificScn, reverse)
+      : findCarFilesFromCatalog(target);
+    if (paths.length === 0) {
+      throw new Error(`Файлы для ${isTrack ? "трассы" : "авто"} "${target}" не найдены в ${sourceText}.`);
     }
+    setStatus(`Загрузка ${paths.length} файлов для "${target}"...`);
+    const fetched = await fetchGameFiles(paths);
+    names = fetched.names;
+    bytes = fetched.bytes;
 
     if (generation !== loadGeneration) return false;
     if (names.length === 0) {
@@ -3001,22 +2847,11 @@ async function loadTarget(specificScn = null, reverse = false) {
           const carModel = (currentProfile?.garage?.[selIdx]?.model_name || "356_1").toLowerCase();
           let carNames = [];
           let carBytes = [];
-          if (isCustom) {
-            for (const file of customFiles) {
-              const basename = selectedName(file).split(/[\\/]/).pop().toLowerCase();
-              if (![`${carModel}.crp`, `${carModel}.tpg`, `${carModel}.clr`, "carpart.dat", "particle.dat"].includes(basename) && !basename.endsWith(".fsh")) {
-                continue;
-              }
-              carNames.push(selectedName(file));
-              carBytes.push(new Uint8Array(await file.arrayBuffer()));
-            }
-          } else {
-            const carPaths = findCarFilesFromCatalog(carModel);
-            if (carPaths.length > 0) {
-              const fetchedCar = await fetchGameFiles(carPaths);
-              carNames = fetchedCar.names;
-              carBytes = fetchedCar.bytes;
-            }
+          const carPaths = findCarFilesFromCatalog(carModel);
+          if (carPaths.length > 0) {
+            const fetchedCar = await fetchGameFiles(carPaths);
+            carNames = fetchedCar.names;
+            carBytes = fetchedCar.bytes;
           }
           if (carNames.length > 0) {
             viewer.set_car_model(carNames, carBytes, carModel);
@@ -3797,6 +3632,7 @@ function animate(now = 0) {
 }
 
 async function boot() {
+  if (new URLSearchParams(location.search).get("shell") === "web") document.body.classList.add("web-shell");
   loadStoredProfile();
   updateOptions();
   if (!navigator.gpu) {
@@ -3813,15 +3649,11 @@ async function boot() {
     animate();
 
     const hasGame = await checkLocalGame();
-    const autostartParams = new URLSearchParams(location.search);
-    if (hasGame && !useCustomFiles && autostartParams.get("race")) {
-      await autostartRace(autostartParams);
-    } else if (hasGame && !useCustomFiles && autostartParams.get("shell") !== "web") {
-      await startFrontEnd();
-    } else if (hasGame && !useCustomFiles) {
-      await loadTarget();
+    if (hasGame) {
+      await afterSource();
     } else {
       setStatus("WebGPU готов. Выберите локальные файлы игры.");
+      await showLanding({ onSource: acceptSource });
     }
   } catch (error) {
     setStatus(error instanceof Error ? error.message : String(error));
@@ -4009,11 +3841,13 @@ function syncFrontEndClasses() {
 
 // Game file by path relative to the game folder, matched case-insensitively.
 async function readGamePath(path) {
-  const want = path.replace(/\\/g, "/").toLowerCase();
-  const rel = localGameFiles.find(p => p.replace(/\\/g, "/").toLowerCase() === want);
+  const rel = gameSource?.resolve(path);
   if (!rel) return null;
-  const resp = await fetch("/game/" + rel.replace(/\\/g, "/"));
-  return resp.ok ? new Uint8Array(await resp.arrayBuffer()) : null;
+  try {
+    return await gameSource.read(rel);
+  } catch {
+    return null;
+  }
 }
 
 async function frontEndQuickRaceCar() {
