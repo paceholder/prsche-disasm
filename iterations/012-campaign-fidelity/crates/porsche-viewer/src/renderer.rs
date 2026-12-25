@@ -639,6 +639,11 @@ struct CarRenderState {
     driver: Vec<crate::in_car::InCarPartRender>,
     /// Tinted copies of the pages the `CarInt` materials draw (experimental-original-port).
     interior_tint: Option<InteriorTint>,
+    /// Damage morph of the player's car (`R3DCar_UpdateDamage` 0x438230); `None` without
+    /// morphable parts.
+    damage: Option<CarDamageRender>,
+    /// Per AI slot, its own damage model once it has damage (A311, feature only).
+    ai_damage: Vec<Option<CarDamageRender>>,
 }
 
 /// The car texture tint of 0x443f60/0x444130 (`nfs_assets::car_tint`) for the `CarInt`
@@ -691,6 +696,110 @@ impl InteriorTint {
             layout: layout.clone(),
             baked: None,
         })
+    }
+}
+
+
+/// The player car's damage model and its own copies of the meshes the zones move: the AI cars
+/// share `CarRenderState::meshes` and stay undamaged (A311).
+struct CarDamageRender {
+    model: nfs_assets::car_damage::CarDamageModel,
+    /// Loader data of `model.parts` (same order): scene mesh index and vt index per vertex.
+    parts: Vec<nfs_assets::CarDamagePart>,
+    /// Per part, per mesh of the part: the index into `CarRenderState::meshes`.
+    mesh_slots: Vec<Vec<Option<usize>>>,
+    /// Index into `CarRenderState::meshes` -> drawn vertices and their GPU copy.
+    meshes: BTreeMap<usize, (Vec<GpuVertex>, GpuMesh)>,
+    /// Undamaged vertices of `meshes`, for the copies of the AI cars.
+    base: BTreeMap<usize, Vec<GpuVertex>>,
+}
+
+impl CarDamageRender {
+    fn new(device: &wgpu::Device, scene: &Scene, mesh_index_map: &[Option<usize>]) -> Option<Self> {
+        if scene.car_damage.is_empty() {
+            return None;
+        }
+        let mut meshes = BTreeMap::new();
+        let mut base = BTreeMap::new();
+        let mesh_slots = scene
+            .car_damage
+            .iter()
+            .map(|part| {
+                part.meshes
+                    .iter()
+                    .map(|(scene_index, _)| {
+                        let slot = mesh_index_map.get(*scene_index).copied().flatten()?;
+                        let mesh = &scene.meshes[*scene_index];
+                        meshes
+                            .entry(slot)
+                            .or_insert_with(|| (body_vertices(mesh), dynamic_car_mesh(device, mesh)));
+                        base.entry(slot).or_insert_with(|| body_vertices(mesh));
+                        Some(slot)
+                    })
+                    .collect()
+            })
+            .collect();
+        Some(Self {
+            model: nfs_assets::car_damage::CarDamageModel::new(
+                scene.car_damage.iter().map(|p| p.part.clone()).collect(),
+            ),
+            parts: scene.car_damage.clone(),
+            mesh_slots,
+            meshes,
+            base,
+        })
+    }
+
+    /// An undamaged copy with its own vertex buffers (one `R3DCar` per car: an AI car).
+    fn fresh_copy(&self, device: &wgpu::Device) -> Self {
+        let mut model = self.model.clone();
+        model.reset();
+        let meshes = self
+            .meshes
+            .iter()
+            .map(|(&slot, (_, gpu))| {
+                let vertices = self.base[&slot].clone();
+                let mesh = GpuMesh {
+                    vertex: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("damaged ai car"),
+                        contents: bytemuck::cast_slice(&vertices),
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    }),
+                    index: gpu.index.clone(),
+                    count: gpu.count,
+                    material: gpu.material,
+                    center: gpu.center,
+                };
+                (slot, (vertices, mesh))
+            })
+            .collect();
+        Self {
+            model,
+            parts: self.parts.clone(),
+            mesh_slots: self.mesh_slots.clone(),
+            meshes,
+            base: self.base.clone(),
+        }
+    }
+
+    /// 0x438230 on the zones; rewrites the GPU copies of the parts that moved.
+    fn update(&mut self, queue: &wgpu::Queue, zones: &[f32; 10], view: nfs_assets::car_damage::DamageView) {
+        // Car detail `[0x6197c4]`: the viewer draws the high-detail level (detail 2).
+        let Some(written) = self.model.update(zones, view, 2, false) else {
+            return;
+        };
+        for p in written {
+            let vertices = &self.model.parts[p].vertices;
+            for (k, slot) in self.mesh_slots[p].iter().enumerate() {
+                let Some((drawn, gpu)) = slot.and_then(|s| self.meshes.get_mut(&s)) else {
+                    continue;
+                };
+                for (v, pos) in drawn.iter_mut().zip(self.parts[p].mesh_positions(k, vertices)) {
+                    v.position = [-pos[0] * 5.0, pos[1] * 5.0, -pos[2] * 5.0];
+                }
+                queue.write_buffer(&gpu.vertex, 0, bytemuck::cast_slice(drawn));
+            }
+        }
     }
 }
 
@@ -785,6 +894,9 @@ pub struct Renderer {
     pub player_camera: nfs_assets::camera::PlayerCamera,
     /// Debug free camera (V): the eye stays, the view follows the car.
     pub free_camera: bool,
+    /// Zones of a front-end preview car (owned-car words `+0x6a8` shown by a layout with
+    /// `data.damage`, 0x4c065c); `None` outside such screens.
+    preview_damage_zones: Option<[f32; 10]>,
     /// Debug: fixed eye and target (scene axes) instead of the car camera.
     pub debug_look: Option<(Vec3, Vec3)>,
     /// Shift+V (debug, not original): the drive view swung about the car by this many degrees
@@ -1826,6 +1938,8 @@ impl Renderer {
                 roof_down: Vec::new(),
                 hidden: BTreeSet::new(),
                 interior_tint: None,
+                damage: None,
+                ai_damage: Vec::new(),
             });
         }
 
@@ -1973,6 +2087,7 @@ impl Renderer {
                 START_CYCLE_INDEX,
             ),
             free_camera: false,
+            preview_damage_zones: None,
             debug_look: None,
             side_view_deg: 0.0,
             vehicle_contact_count: 0,
@@ -2200,23 +2315,35 @@ impl Renderer {
         model_matrix: Mat4,
         mesh_indices: &[usize],
         turns: f32,
+        overrides: Option<&BTreeMap<usize, (Vec<GpuVertex>, GpuMesh)>>,
     ) {
+        let draw = |label: &'static str, matrix: Mat4, indices: &[usize]| {
+            self.draw_gpu_meshes_with(
+                target,
+                label,
+                &car_render.meshes,
+                &car_render.materials,
+                matrix,
+                indices,
+                overrides,
+            );
+        };
         let lid = car_render
             .anim_parts
             .iter()
             .find(|p| p.channel == nfs_assets::HEADLIGHT_CHANNEL && turns != 0.0);
         let Some(lid) = lid else {
-            self.draw_car_meshes(target, label, car_render, model_matrix, mesh_indices);
+            draw(label, model_matrix, mesh_indices);
             return;
         };
         let (moving, fixed): (Vec<usize>, Vec<usize>) =
             mesh_indices.iter().partition(|i| lid.base.contains(i));
-        self.draw_car_meshes(target, label, car_render, model_matrix, &fixed);
+        draw(label, model_matrix, &fixed);
         let angle = lid.open_sign * turns * std::f32::consts::TAU;
         let hinge = Mat4::from_translation(lid.pivot)
             * Mat4::from_rotation_x(angle)
             * Mat4::from_translation(-lid.pivot);
-        self.draw_car_meshes(target, "headlight lid", car_render, model_matrix * hinge, &moving);
+        draw("headlight lid", model_matrix * hinge, &moving);
     }
 
     fn draw_gpu_meshes(
@@ -2228,6 +2355,41 @@ impl Renderer {
         model_matrix: Mat4,
         mesh_indices: &[usize],
     ) {
+        self.draw_gpu_meshes_with(target, label, meshes, materials, model_matrix, mesh_indices, None);
+    }
+
+    /// The player's car: its damaged copies (`CarDamageRender::meshes`) replace the shared meshes.
+    fn draw_car_meshes_damaged(
+        &self,
+        target: &wgpu::TextureView,
+        label: &'static str,
+        car_render: &CarRenderState,
+        model_matrix: Mat4,
+        mesh_indices: &[usize],
+    ) {
+        self.draw_gpu_meshes_with(
+            target,
+            label,
+            &car_render.meshes,
+            &car_render.materials,
+            model_matrix,
+            mesh_indices,
+            car_render.damage.as_ref().map(|d| &d.meshes),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_gpu_meshes_with(
+        &self,
+        target: &wgpu::TextureView,
+        label: &'static str,
+        meshes: &[GpuMesh],
+        materials: &[GpuMaterial],
+        model_matrix: Mat4,
+        mesh_indices: &[usize],
+        overrides: Option<&BTreeMap<usize, (Vec<GpuVertex>, GpuMesh)>>,
+    ) {
+        let mesh_at = |i: usize| overrides.and_then(|o| o.get(&i)).map(|(_, m)| m).or_else(|| meshes.get(i));
         if mesh_indices.is_empty() {
             return;
         }
@@ -2264,17 +2426,19 @@ impl Renderer {
             // so the interior behind a window is not drawn over the window.
             let eye = self.camera.eye();
             let blended = |i: &usize| {
-                meshes.get(*i).is_some_and(|m| {
+                mesh_at(*i).is_some_and(|m| {
                     materials.get(m.material).is_some_and(|mat| mat.alpha_mode == AlphaMode::Blend)
                 })
             };
             let mut order: Vec<usize> = mesh_indices.iter().copied().filter(|i| !blended(i)).collect();
             let mut glass: Vec<usize> = mesh_indices.iter().copied().filter(blended).collect();
-            let distance = |i: &usize| model_matrix.transform_point3(meshes[*i].center).distance_squared(eye);
+            let distance = |i: &usize| {
+                mesh_at(*i).map_or(0.0, |m| model_matrix.transform_point3(m.center).distance_squared(eye))
+            };
             glass.sort_by(|a, b| distance(b).total_cmp(&distance(a)));
             order.extend(glass);
             for &mesh_index in &order {
-                let Some(mesh) = meshes.get(mesh_index) else {
+                let Some(mesh) = mesh_at(mesh_index) else {
                     continue;
                 };
                 if mesh.material >= materials.len() {
@@ -2454,9 +2618,82 @@ impl Renderer {
     }
     /// The frame: the main view, then the rear-view mirror when the HUD shows one.
     pub fn render(&mut self, target: &wgpu::TextureView) {
+        self.update_car_damage();
         self.update_interior_tint();
         self.render_view(target);
         self.render_mirror(target);
+    }
+
+    /// The player car's model follows its damage zones (`car+0x4e4`, original vehicle model
+    /// only). It is the viewed car, so 0x4382e0 caps it with the viewed-car table whenever the
+    /// camera id is not 0 or below 2, i.e. always: zones 3, 7 and 8 never show on it.
+    fn update_car_damage(&mut self) {
+        let id = self.player_camera.id();
+        let mut view = nfs_assets::car_damage::DamageView { viewed: true, camera_id: id, in_car: id < 2 };
+        let zones = match self.original_vehicle.as_ref().filter(|_| self.original_active()) {
+            Some(v) => v.car.damage_4e4,
+            // Front-end preview car (garage, paint shop, used-car damage): the record's zone
+            // words through 0x4d1a00; it is not a race car, so the full cap table (the used-car
+            // screen shows roof and side dents). Read from code: behind the feature.
+            None => match self.preview_damage_zones.filter(|_| cfg!(feature = "experimental-original-port")) {
+                Some(z) => {
+                    view = nfs_assets::car_damage::DamageView::default();
+                    z
+                }
+                None => [0.0; 10],
+            },
+        };
+        let Some(car_render) = self.car_render.as_mut() else {
+            return;
+        };
+        if let Some(damage) = car_render.damage.as_mut() {
+            damage.update(&self.queue, &zones, view);
+        }
+        for part in &mut car_render.in_car {
+            part.update_damage(&self.queue, &zones, view);
+        }
+        // AI cars: not the viewed car, so the full cap table (their sides and roof show).
+        if !cfg!(feature = "experimental-original-port") {
+            return;
+        }
+        car_render.ai_damage.resize_with(self.ai_opponents.len(), || None);
+        for (slot, ai) in car_render.ai_damage.iter_mut().zip(&self.ai_opponents) {
+            if slot.is_none() && ai.damage_4e4.iter().any(|&z| z > 0.0) {
+                *slot = car_render.damage.as_ref().map(|d| d.fresh_copy(&self.device));
+            }
+            if let Some(d) = slot {
+                let mut zones = [0.0; 10];
+                zones[..9].copy_from_slice(&ai.damage_4e4);
+                d.update(&self.queue, &zones, nfs_assets::car_damage::DamageView::default());
+            }
+        }
+    }
+
+    /// Zones of the front-end preview car (`OwnedCar::preview_damage_zones`); `None` clears.
+    pub fn set_preview_damage_zones(&mut self, zones: Option<[f32; 10]>) {
+        self.preview_damage_zones = zones;
+    }
+
+    /// Debug: write the player car's damage zones (as `Car_ApplyImpact` would).
+    pub fn debug_set_damage_zones(&mut self, zones: &[f32]) -> bool {
+        match self.original_vehicle.as_mut() {
+            Some(v) if zones.len() == 10 => {
+                v.car.damage_4e4.copy_from_slice(zones);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Debug: write AI car `index`'s damage zones (its collision view, A6).
+    pub fn debug_set_ai_damage_zones(&mut self, index: usize, zones: &[f32]) -> bool {
+        match self.ai_opponents.get_mut(index) {
+            Some(ai) if zones.len() == 9 => {
+                ai.damage_4e4.copy_from_slice(zones);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Rear-view mirror box in frame pixels (`None`: no mirror).
@@ -2788,7 +3025,7 @@ impl Renderer {
                     let (center, half) = self.collision_box_or_fallback();
                     fe_room_car_lift(center, half)
                 });
-                self.draw_car_meshes(target, "front-end room car", car_render, car_matrix, &fixed);
+                self.draw_car_meshes_damaged(target, "front-end room car", car_render, car_matrix, &fixed);
                 for part in &car_render.anim_parts {
                     let open = self
                         .fe_car_anim
@@ -2802,7 +3039,7 @@ impl Renderer {
                         if pos <= 0.0 {
                             // Closed: the rest mesh is in `fixed`; without one frame 0 is drawn.
                             if car_render.roof_up.is_empty() {
-                                self.draw_car_meshes(target, "room car top", car_render, car_matrix, &part.base);
+                                self.draw_car_meshes_damaged(target, "room car top", car_render, car_matrix, &part.base);
                             }
                         } else if pos >= max && !car_render.roof_down.is_empty() {
                             let all: Vec<usize> = (0..car_render.roof_down.len()).collect();
@@ -2855,7 +3092,7 @@ impl Renderer {
                             Mat4::from_rotation_x(angle)
                         };
                         let hinge = Mat4::from_translation(part.pivot) * turn * Mat4::from_translation(-part.pivot);
-                        self.draw_car_meshes(target, "room car lid", car_render, car_matrix * hinge, &part.base);
+                        self.draw_car_meshes_damaged(target, "room car lid", car_render, car_matrix * hinge, &part.base);
                     }
                 }
             }
@@ -2940,6 +3177,7 @@ impl Renderer {
                     body_matrix,
                     &car_render.chassis_mesh_indices,
                     self.lid_turns(&self.player_lights),
+                    car_render.damage.as_ref().map(|d| &d.meshes),
                 );
                 for wheel in &car_render.wheels {
                     let matrix = body_matrix * original_wheel_matrix(v, wheel, center);
@@ -2966,6 +3204,7 @@ impl Renderer {
                     body_matrix,
                     &car_render.chassis_mesh_indices,
                     self.lid_turns(&self.player_lights),
+                    car_render.damage.as_ref().map(|d| &d.meshes),
                 );
                 for wheel in &car_render.wheels {
                     let Some(wheel_matrix) = prototype_wheel_world_matrix(
@@ -2993,6 +3232,7 @@ impl Renderer {
                     car.model_matrix(),
                     &all_meshes,
                     self.lid_turns(&self.player_lights),
+                    car_render.damage.as_ref().map(|d| &d.meshes),
                 );
             }
 
@@ -3015,6 +3255,7 @@ impl Renderer {
                     model_matrix,
                     &car_render.chassis_mesh_indices,
                     turns,
+                    car_render.ai_damage.get(slot).and_then(|d| d.as_ref()).map(|d| &d.meshes),
                 );
                 for wheel in &car_render.wheels {
                     let steer = if wheel.wheel_index < 2 {
@@ -4035,6 +4276,13 @@ impl Renderer {
             let car = &v.car;
             player.brake = if car.reverse_d98 != 0 { car.gas_eff_d7f } else { car.brake_eff_d80 };
             player.reverse_gear = car.gear_d82 == 0;
+            // Broken lights: 0x4398c6..0x4399eb compares the raw zones car+0x4e4 (not the
+            // model's capped ones) with 30.0 [0x5b2408] and switches the zone's groups off;
+            // the glare draw 0x43d800 only reads the lit flag (no size change). Read from code,
+            // not recorded: behind the feature (evidence gate).
+            if cfg!(feature = "experimental-original-port") {
+                player.damage.copy_from_slice(&car.damage_4e4[..9]);
+            }
         }
         self.player_lights.update(&player, now_ms, blink);
         self.ai_lights.resize(
@@ -6872,6 +7120,8 @@ impl Renderer {
             } else {
                 None
             },
+            damage: CarDamageRender::new(&self.device, scene, &mesh_index_map),
+            ai_damage: Vec::new(),
         });
 
         self.car_glares = scene.car_glares.clone();
