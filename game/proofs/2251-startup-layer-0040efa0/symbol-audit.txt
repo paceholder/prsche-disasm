@@ -1,0 +1,9 @@
+﻿### od-0.obj
+009 00000000 UNDEF  notype ()    External     | ?application_release_0059f050@porsche@@YAIPAX@Z (unsigned int __cdecl porsche::application_release_0059f050(void *))
+00A 00000000 SECT3  notype ()    External     | ?sink_0040efa0@porsche@@YIPAXPAX0I@Z (void * __fastcall porsche::sink_0040efa0(void *,void *,unsigned int))
+### o2-0.obj
+009 00000000 UNDEF  notype ()    External     | ?application_release_0059f050@porsche@@YAIPAX@Z (unsigned int __cdecl porsche::application_release_0059f050(void *))
+00A 00000000 SECT3  notype ()    External     | ?sink_0040efa0@porsche@@YIPAXPAX0I@Z (void * __fastcall porsche::sink_0040efa0(void *,void *,unsigned int))
+### fixture.obj
+009 00000000 SECT3  notype ()    External     | ?application_release_0059f050@porsche@@YAIPAX@Z (unsigned int __cdecl porsche::application_release_0059f050(void *))
+042 00000000 UNDEF  notype ()    External     | ?sink_0040efa0@porsche@@YIPAXPAX0I@Z (void * __fastcall porsche::sink_0040efa0(void *,void *,unsigned int))
