@@ -1,0 +1,3 @@
+# Run2258: startup layer 00485100
+
+Porsche.exe SHA-256 `ddd748fdbe6d2030e31f9257a4e01852749460b6b58560a6b4a8559d3799ff39`. Body bytes 257, VA `00485100..00485200`. Exact symbol `?sink_00485100@porsche@@YIPAXPAX0PBXI@Z` (`void* __fastcall porsche::sink_00485100(void*, void*, const void*, unsigned int)`), verified by the unresolved reference in `startup_layer_00487e80_2231.obj`. Reuses canonical data cells `startup_limit_005b242c` (Run1873) and `_DAT_005b24a8` (Run221). Vtable immediate `0x5b484c` retained. No new data owners, no new unowned callees. Native proof not yet run; body is the instruction-preserving gen-body output with canonical data symbols substituted.
