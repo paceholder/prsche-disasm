@@ -1,0 +1,12 @@
+﻿### od-0.obj
+009 00000000 UNDEF  notype ()    External     | ?sink_0041e840@porsche@@YAIXZ (unsigned int __cdecl porsche::sink_0041e840(void))
+00A 00000000 SECT3  notype ()    External     | ?callee_004275a0@porsche@@YAEXZ (unsigned char __cdecl porsche::callee_004275a0(void))
+00B 00000000 UNDEF  notype       External     | ?data_0060ca3c@porsche@@3PAXA (void * porsche::data_0060ca3c)
+### o2-0.obj
+009 00000000 UNDEF  notype ()    External     | ?sink_0041e840@porsche@@YAIXZ (unsigned int __cdecl porsche::sink_0041e840(void))
+00A 00000000 SECT3  notype ()    External     | ?callee_004275a0@porsche@@YAEXZ (unsigned char __cdecl porsche::callee_004275a0(void))
+00B 00000000 UNDEF  notype       External     | ?data_0060ca3c@porsche@@3PAXA (void * porsche::data_0060ca3c)
+### fixture.obj
+009 00000000 SECT3  notype       External     | ?data_0060ca3c@porsche@@3PAXA (void * porsche::data_0060ca3c)
+00C 00000000 SECT4  notype ()    External     | ?sink_0041e840@porsche@@YAIXZ (unsigned int __cdecl porsche::sink_0041e840(void))
+04C 00000000 UNDEF  notype ()    External     | ?callee_004275a0@porsche@@YAEXZ (unsigned char __cdecl porsche::callee_004275a0(void))

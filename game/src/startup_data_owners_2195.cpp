@@ -140,6 +140,8 @@ std::int32_t time_dst_enabled_005e6164 = 1;
 std::int32_t time_dst_bias_005e6168 = -3600;
 // 006aff90 zero-initialized .data virtual-tail latch (Run2242 005ac154).
 std::uint32_t time_init_guard_006aff90 = 0;
+// 0060ca3c zero-initialized .data virtual-tail object pointer cell (Run2249 004275a0).
+void* data_0060ca3c = nullptr;
 
 // 005b46a8 raw PE 4-dword constant table (Run2216 00475e80).
 std::uint32_t vtable_005b46a8[4] = {

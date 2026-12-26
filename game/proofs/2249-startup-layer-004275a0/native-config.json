@@ -1,0 +1,102 @@
+{
+  "run": 2249,
+  "experiment": "local/experiments/v2-layer-004275a0-2249",
+  "original_pe": "local/game/Porsche.exe",
+  "original_sha256": "ddd748fdbe6d2030e31f9257a4e01852749460b6b58560a6b4a8559d3799ff39",
+  "sources": [
+    "game/proofs/2249-startup-layer-004275a0/startup_layer_004275a0_2249.cpp"
+  ],
+  "fixture": "game/proofs/2249-startup-layer-004275a0/native-fixture.cpp.in",
+  "include_dirs": [
+    "game/proofs/2249-startup-layer-004275a0",
+    "iterations/v2/001-original-recovery/source/include"
+  ],
+  "headers": [
+    "game/proofs/2249-startup-layer-004275a0/startup_layer_004275a0_2249.hpp",
+    "game/proofs/2249-startup-layer-004275a0/startup_layer_004275a0_2249_owner.hpp"
+  ],
+  "pass_marker": "startup_layer_004275a0_2249_original_x86_vs_cpp=PASS cases=",
+  "original_bodies": [
+    {
+      "va": "004275a0",
+      "bytes": 34,
+      "sha256": "9212bec7fa269c3c28368f6d836aea2212e7e899354f5cfc4f73af0d81bd60bb",
+      "token": "@BODY_004275A0@"
+    }
+  ],
+  "mutations": [
+    {
+      "name": "call-skip",
+      "source": "game/proofs/2249-startup-layer-004275a0/startup_layer_004275a0_2249.cpp",
+      "old": "        call sink_0041e840\n",
+      "new": "        nop\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "test-mask",
+      "source": "game/proofs/2249-startup-layer-004275a0/startup_layer_004275a0_2249.cpp",
+      "old": "        test al, al\n",
+      "new": "        test al, 0\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "early-branch-flip",
+      "source": "game/proofs/2249-startup-layer-004275a0/startup_layer_004275a0_2249.cpp",
+      "old": "        test al, al\n        je L_004275a0_01f\n",
+      "new": "        test al, al\n        jne L_004275a0_01f\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "object-load-offset",
+      "source": "game/proofs/2249-startup-layer-004275a0/startup_layer_004275a0_2249.cpp",
+      "old": "        mov eax, dword ptr [ecx]\n",
+      "new": "        mov eax, dword ptr [ecx + 4]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "slot-offset",
+      "source": "game/proofs/2249-startup-layer-004275a0/startup_layer_004275a0_2249.cpp",
+      "old": "        call dword ptr [eax + 0x18]\n",
+      "new": "        call dword ptr [eax + 0x14]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "cmp-immediate",
+      "source": "game/proofs/2249-startup-layer-004275a0/startup_layer_004275a0_2249.cpp",
+      "old": "        cmp eax, 3\n",
+      "new": "        cmp eax, 4\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "cmp-branch-flip",
+      "source": "game/proofs/2249-startup-layer-004275a0/startup_layer_004275a0_2249.cpp",
+      "old": "        cmp eax, 3\n        jne L_004275a0_01f\n",
+      "new": "        cmp eax, 3\n        je L_004275a0_01f\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "result-one",
+      "source": "game/proofs/2249-startup-layer-004275a0/startup_layer_004275a0_2249.cpp",
+      "old": "        mov eax, 1\n",
+      "new": "        mov eax, 2\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "result-zero",
+      "source": "game/proofs/2249-startup-layer-004275a0/startup_layer_004275a0_2249.cpp",
+      "old": "        xor eax, eax\n",
+      "new": "        mov eax, 4\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    }
+  ],
+  "timeout_seconds": 600
+}
