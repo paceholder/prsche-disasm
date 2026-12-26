@@ -44,15 +44,11 @@ float data_005bb89c = 0.000009999999747378752f;
 float data_005b23f0 = 0.5f;
 float data_005b23f8 = 0.0f;
 float data_005b243c = 0.0f;
+// 005b2604, 005b26f0, 005b3ed0: canonical data owners (Run2264 0045cd90).
 float data_005b2604 = 0.10000000149011612f;
 float data_005b26f0 = 60.0f;
 float data_005b3ed0 = 65535.0f;
 float data_005b253c = 1.52587890625e-05f;
-
-// Run2264 0045ccf0/0045cd90 additional data owners.
-float data_005b2604 = 0.10000000149011612f;
-float data_005b26f0 = 60.0f;
-float data_005b3ed0 = 65535.0f;
 
 // 005de910..005de924 = 6-dword counter state (file-backed .data).
 std::uint32_t data_005de910 = 0xf22d0e56u;
