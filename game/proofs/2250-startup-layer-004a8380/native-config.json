@@ -1,0 +1,134 @@
+{
+  "run": 2250,
+  "experiment": "local/experiments/v2-layer-004a8380-2250",
+  "original_pe": "local/game/Porsche.exe",
+  "original_sha256": "ddd748fdbe6d2030e31f9257a4e01852749460b6b58560a6b4a8559d3799ff39",
+  "sources": [
+    "game/proofs/2250-startup-layer-004a8380/startup_layer_004a8380_2250.cpp"
+  ],
+  "fixture": "game/proofs/2250-startup-layer-004a8380/native-fixture.cpp.in",
+  "include_dirs": [
+    "game/proofs/2250-startup-layer-004a8380",
+    "iterations/v2/001-original-recovery/source/include"
+  ],
+  "headers": [
+    "game/proofs/2250-startup-layer-004a8380/startup_layer_004a8380_2250.hpp",
+    "game/proofs/2250-startup-layer-004a8380/startup_layer_004a8380_2250_owner.hpp"
+  ],
+  "pass_marker": "startup_layer_004a8380_2250_original_x86_vs_cpp=PASS cases=",
+  "original_bodies": [
+    {
+      "va": "004a8380",
+      "bytes": 92,
+      "sha256": "9cd2ff25ae4b0f016ce8f5358a0191e80b242d21125b9d81b7f7444c455099d3",
+      "token": "@BODY_004A8380@"
+    }
+  ],
+  "mutations": [
+    {
+      "name": "count-load-cell",
+      "source": "game/proofs/2250-startup-layer-004a8380/startup_layer_004a8380_2250.cpp",
+      "old": "        mov eax, dword ptr [sim_audio_word_00656494]\n        test eax, eax\n",
+      "new": "        mov eax, dword ptr [sim_audio_word_00656498]\n        test eax, eax\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "count-branch",
+      "source": "game/proofs/2250-startup-layer-004a8380/startup_layer_004a8380_2250.cpp",
+      "old": "        test eax, eax\n        jle L_004a8380_025\n",
+      "new": "        test eax, eax\n        jne L_004a8380_025\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "dec-to-inc",
+      "source": "game/proofs/2250-startup-layer-004a8380/startup_layer_004a8380_2250.cpp",
+      "old": "        push 0\n        dec ecx\n        push eax\n",
+      "new": "        push 0\n        inc ecx\n        push eax\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "count-store",
+      "source": "game/proofs/2250-startup-layer-004a8380/startup_layer_004a8380_2250.cpp",
+      "old": "        mov dword ptr [sim_audio_word_00656494], ecx\n        call application_sim_boundary_004a8570\n",
+      "new": "        mov dword ptr [sim_audio_word_00656494], eax\n        call application_sim_boundary_004a8570\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "first-push-zero",
+      "source": "game/proofs/2250-startup-layer-004a8380/startup_layer_004a8380_2250.cpp",
+      "old": "        push 0\n        dec ecx\n        push eax\n        push 0\n",
+      "new": "        push 1\n        dec ecx\n        push eax\n        push 0\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "call8570-skip",
+      "source": "game/proofs/2250-startup-layer-004a8380/startup_layer_004a8380_2250.cpp",
+      "old": "        call application_sim_boundary_004a8570\n",
+      "new": "        nop\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "mode-cmp",
+      "source": "game/proofs/2250-startup-layer-004a8380/startup_layer_004a8380_2250.cpp",
+      "old": "        cmp eax, -1\n        jle L_004a8380_05b\n",
+      "new": "        cmp eax, -2\n        jle L_004a8380_05b\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "mode-branch-flip",
+      "source": "game/proofs/2250-startup-layer-004a8380/startup_layer_004a8380_2250.cpp",
+      "old": "        cmp eax, -1\n        jle L_004a8380_05b\n",
+      "new": "        cmp eax, -1\n        jg L_004a8380_05b\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "cell98-load",
+      "source": "game/proofs/2250-startup-layer-004a8380/startup_layer_004a8380_2250.cpp",
+      "old": "        mov ecx, dword ptr [sim_audio_word_00656498]\n",
+      "new": "        mov ecx, dword ptr [sim_audio_word_00656494]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "record-offset",
+      "source": "game/proofs/2250-startup-layer-004a8380/startup_layer_004a8380_2250.cpp",
+      "old": "        mov edx, dword ptr [application_audio_records_006564a0+0x50]\n",
+      "new": "        mov edx, dword ptr [application_audio_records_006564a0+0x40]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "push-volume",
+      "source": "game/proofs/2250-startup-layer-004a8380/startup_layer_004a8380_2250.cpp",
+      "old": "        push 0x7f\n        push 0x10000\n",
+      "new": "        push 0x7e\n        push 0x10000\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "call98e0-skip",
+      "source": "game/proofs/2250-startup-layer-004a8380/startup_layer_004a8380_2250.cpp",
+      "old": "        call sink_004a98e0\n",
+      "new": "        nop\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "reset-store",
+      "source": "game/proofs/2250-startup-layer-004a8380/startup_layer_004a8380_2250.cpp",
+      "old": "        mov dword ptr [sim_audio_word_00656834], 0xffffffff\n",
+      "new": "        mov dword ptr [sim_audio_word_00656834], 0xfffffffe\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    }
+  ],
+  "timeout_seconds": 600
+}

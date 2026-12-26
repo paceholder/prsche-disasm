@@ -1,0 +1,246 @@
+{
+  "schema": 1,
+  "run": 2250,
+  "module": "Porsche.exe",
+  "sha256": "ddd748fdbe6d2030e31f9257a4e01852749460b6b58560a6b4a8559d3799ff39",
+  "query": "004a8380 -> automatic index -> complete 92-byte body; cdecl no args, plain RET, void; reads sim audio cells 00656494/00656498/00656834/006564f0, calls 004a8570 or 004a98e0, writes 00656494/00656834; no x87",
+  "entries": [
+    {
+      "entry_va": "004a8380",
+      "symbol": "callee_004a8380",
+      "automatic_index": {
+        "entry_va": "004a8380",
+        "name": "FUN_004a8380",
+        "signature": "undefined FUN_004a8380(void)",
+        "ranges": [
+          [
+            "004a8380",
+            "004a83db"
+          ]
+        ],
+        "body_bytes": 92,
+        "thunk": false,
+        "external": false,
+        "source": "DEFAULT"
+      },
+      "body_ranges": [
+        [
+          "004a8380",
+          "004a83db"
+        ]
+      ],
+      "body_bytes": 92,
+      "body_sha256": "9cd2ff25ae4b0f016ce8f5358a0191e80b242d21125b9d81b7f7444c455099d3",
+      "instruction_count": 29,
+      "instructions": [
+        {
+          "va": "004a8380",
+          "hex": "a194646500",
+          "instruction": "mov eax, dword ptr [0x656494]"
+        },
+        {
+          "va": "004a8385",
+          "hex": "85c0",
+          "instruction": "test eax, eax"
+        },
+        {
+          "va": "004a8387",
+          "hex": "7e1c",
+          "instruction": "jle 0x4a83a5"
+        },
+        {
+          "va": "004a8389",
+          "hex": "8bc8",
+          "instruction": "mov ecx, eax"
+        },
+        {
+          "va": "004a838b",
+          "hex": "a134686500",
+          "instruction": "mov eax, dword ptr [0x656834]"
+        },
+        {
+          "va": "004a8390",
+          "hex": "6a00",
+          "instruction": "push 0"
+        },
+        {
+          "va": "004a8392",
+          "hex": "49",
+          "instruction": "dec ecx"
+        },
+        {
+          "va": "004a8393",
+          "hex": "50",
+          "instruction": "push eax"
+        },
+        {
+          "va": "004a8394",
+          "hex": "6a00",
+          "instruction": "push 0"
+        },
+        {
+          "va": "004a8396",
+          "hex": "890d94646500",
+          "instruction": "mov dword ptr [0x656494], ecx"
+        },
+        {
+          "va": "004a839c",
+          "hex": "e8cf010000",
+          "instruction": "call 0x4a8570"
+        },
+        {
+          "va": "004a83a1",
+          "hex": "83c40c",
+          "instruction": "add esp, 0xc"
+        },
+        {
+          "va": "004a83a4",
+          "hex": "c3",
+          "instruction": "ret "
+        },
+        {
+          "va": "004a83a5",
+          "hex": "a134686500",
+          "instruction": "mov eax, dword ptr [0x656834]"
+        },
+        {
+          "va": "004a83aa",
+          "hex": "83f8ff",
+          "instruction": "cmp eax, -1"
+        },
+        {
+          "va": "004a83ad",
+          "hex": "7e2c",
+          "instruction": "jle 0x4a83db"
+        },
+        {
+          "va": "004a83af",
+          "hex": "8b0d98646500",
+          "instruction": "mov ecx, dword ptr [0x656498]"
+        },
+        {
+          "va": "004a83b5",
+          "hex": "8b15f0646500",
+          "instruction": "mov edx, dword ptr [0x6564f0]"
+        },
+        {
+          "va": "004a83bb",
+          "hex": "6a7f",
+          "instruction": "push 0x7f"
+        },
+        {
+          "va": "004a83bd",
+          "hex": "6800000100",
+          "instruction": "push 0x10000"
+        },
+        {
+          "va": "004a83c2",
+          "hex": "6a40",
+          "instruction": "push 0x40"
+        },
+        {
+          "va": "004a83c4",
+          "hex": "6a7f",
+          "instruction": "push 0x7f"
+        },
+        {
+          "va": "004a83c6",
+          "hex": "51",
+          "instruction": "push ecx"
+        },
+        {
+          "va": "004a83c7",
+          "hex": "50",
+          "instruction": "push eax"
+        },
+        {
+          "va": "004a83c8",
+          "hex": "52",
+          "instruction": "push edx"
+        },
+        {
+          "va": "004a83c9",
+          "hex": "e812150000",
+          "instruction": "call 0x4a98e0"
+        },
+        {
+          "va": "004a83ce",
+          "hex": "83c41c",
+          "instruction": "add esp, 0x1c"
+        },
+        {
+          "va": "004a83d1",
+          "hex": "c70534686500ffffffff",
+          "instruction": "mov dword ptr [0x656834], 0xffffffff"
+        },
+        {
+          "va": "004a83db",
+          "hex": "c3",
+          "instruction": "ret "
+        }
+      ],
+      "relocations": [
+        {
+          "offset": 1,
+          "type": 6,
+          "target": "00656494",
+          "symbol": "sim_audio_word_00656494"
+        },
+        {
+          "offset": 12,
+          "type": 6,
+          "target": "00656834",
+          "symbol": "sim_audio_word_00656834"
+        },
+        {
+          "offset": 24,
+          "type": 6,
+          "target": "00656494",
+          "symbol": "sim_audio_word_00656494"
+        },
+        {
+          "offset": 29,
+          "type": 20,
+          "target": "004a8570",
+          "symbol": "application_sim_boundary_004a8570"
+        },
+        {
+          "offset": 38,
+          "type": 6,
+          "target": "00656834",
+          "symbol": "sim_audio_word_00656834"
+        },
+        {
+          "offset": 49,
+          "type": 6,
+          "target": "00656498",
+          "symbol": "sim_audio_word_00656498"
+        },
+        {
+          "offset": 55,
+          "type": 6,
+          "target": "006564f0",
+          "symbol": "application_audio_records_006564a0+0x50"
+        },
+        {
+          "offset": 74,
+          "type": 20,
+          "target": "004a98e0",
+          "symbol": "sink_004a98e0"
+        },
+        {
+          "offset": 83,
+          "type": 6,
+          "target": "00656834",
+          "symbol": "sim_audio_word_00656834"
+        }
+      ],
+      "exits": [
+        "004a83a4",
+        "004a83db"
+      ]
+    }
+  ],
+  "direct_calls": {},
+  "data": []
+}
