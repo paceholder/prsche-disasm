@@ -184,7 +184,7 @@
     },
     "porsche_game_entry_bridges": {
       "type": "STATIC_LIBRARY",
-      "source_count": 1561,
+      "source_count": 1562,
       "include_count": 1376,
       "sources": [
         "iterations/v2/001-original-recovery/source/recovered/Porsche.exe/formatter_stdio.cpp",
@@ -1747,7 +1747,8 @@
         "game/proofs/2248-startup-layer-00443730/startup_layer_00443730_2248.cpp",
         "game/proofs/2249-startup-layer-004275a0/startup_layer_004275a0_2249.cpp",
         "game/proofs/2250-startup-layer-004a8380/startup_layer_004a8380_2250.cpp",
-        "game/proofs/2251-startup-layer-0040efa0/startup_layer_0040efa0_2251.cpp"
+        "game/proofs/2251-startup-layer-0040efa0/startup_layer_0040efa0_2251.cpp",
+        "game/proofs/2252-startup-layer-005367d0/startup_layer_005367d0_2252.cpp"
       ]
     },
     "porsche_original_game_link": {
