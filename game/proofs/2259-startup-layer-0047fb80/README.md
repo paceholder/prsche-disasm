@@ -1,0 +1,3 @@
+# Run2259: startup layer 0047fb80
+
+Porsche.exe SHA-256 `ddd748fdbe6d2030e31f9257a4e01852749460b6b58560a6b4a8559d3799ff39`. Body bytes 353, VA `0047fb80..0047fce0`. Exact symbol `?callee_0047fb80@porsche@@YIXPAX000@Z` (`void __fastcall porsche::callee_0047fb80(void*, void*, void*, void*)`), verified by the unresolved reference in `startup_layer_004772f0_2225.obj`. Reuses canonical providers `application_context_member_storage_004211d0`, `context_table_release_0059ecd0`, `heap_enter_005322b0`, `heap_leave_005322c0` and data cell `heap_manager_005e4fe8` (Run1068). No new data owners, no new unowned callees. Native proof not yet run; body is the instruction-preserving gen-body output with canonical symbols substituted.
