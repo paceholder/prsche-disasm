@@ -225,7 +225,7 @@ target_include_directories(porsche_original PRIVATE
 target_link_libraries(porsche_original PRIVATE winmm)
 set_target_properties(porsche_original PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin" ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/common" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/common")
 
-# porsche_game_entry_bridges: 1549 sources, 1376 include dirs
+# porsche_game_entry_bridges: 1557 sources, 1376 include dirs
 add_library(porsche_game_entry_bridges STATIC
   "${PORSCHE_ROOT}/iterations/v2/001-original-recovery/source/recovered/Porsche.exe/formatter_stdio.cpp"
   "${PORSCHE_ROOT}/iterations/v2/001-original-recovery/runs/287-game-logging-bridge/application-log-bridge.cpp"
@@ -1727,6 +1727,14 @@ add_library(porsche_game_entry_bridges STATIC
   "${PORSCHE_ROOT}/iterations/v2/001-original-recovery/runs/2188-startup-layer-00489100/startup_layer_00489100_2188.cpp"
   "${PORSCHE_ROOT}/iterations/v2/001-original-recovery/runs/2189-startup-layer-004402f0/startup_layer_004402f0_2189.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/src/startup_data_owners_2195.cpp"
+  "${PORSCHE_ROOT}/game/proofs/2240-startup-layer-0043c6d0/startup_layer_0043c6d0_2240.cpp"
+  "${PORSCHE_ROOT}/game/proofs/2241-startup-layer-005ac409/startup_layer_005ac409_2241.cpp"
+  "${PORSCHE_ROOT}/game/proofs/2242-startup-layer-005ac154/startup_layer_005ac154_2242.cpp"
+  "${PORSCHE_ROOT}/game/proofs/2243-startup-layer-0043c720/startup_layer_0043c720_2243.cpp"
+  "${PORSCHE_ROOT}/game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244.cpp"
+  "${PORSCHE_ROOT}/game/proofs/2245-startup-layer-00483320/startup_layer_00483320_2245.cpp"
+  "${PORSCHE_ROOT}/game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp"
+  "${PORSCHE_ROOT}/game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp"
   "${PORSCHE_ROOT}/game/proofs/2228-startup-layer-0041a510/startup_layer_0041a510_2228.cpp"
   "${PORSCHE_ROOT}/game/proofs/2229-startup-layer-00430ed0/startup_layer_00430ed0_2229.cpp"
   "${PORSCHE_ROOT}/game/proofs/2230-startup-layer-0047a8c0/startup_layer_0047a8c0_2230.cpp"

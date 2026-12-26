@@ -1,0 +1,182 @@
+{
+  "run": 2247,
+  "experiment": "local/experiments/v2-layer-0047ed90-2247",
+  "original_pe": "local/game/Porsche.exe",
+  "original_sha256": "ddd748fdbe6d2030e31f9257a4e01852749460b6b58560a6b4a8559d3799ff39",
+  "sources": [
+    "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp"
+  ],
+  "fixture": "game/proofs/2247-startup-layer-0047ed90/native-fixture.cpp.in",
+  "include_dirs": [
+    "game/proofs/2247-startup-layer-0047ed90",
+    "iterations/v2/001-original-recovery/source/include"
+  ],
+  "headers": [
+    "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.hpp",
+    "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247_owner.hpp"
+  ],
+  "pass_marker": "startup_layer_0047ed90_2247_original_x86_vs_cpp=PASS cases=",
+  "original_bodies": [
+    {
+      "va": "0047ed90",
+      "bytes": 90,
+      "sha256": "7d2520e0c8e65145410a34b29309b81345c7545ce36a3031059a4619b9b7960f",
+      "token": "@BODY_0047ED90@"
+    }
+  ],
+  "mutations": [
+    {
+      "name": "container-pointer-alt",
+      "source": "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp",
+      "old": "        mov eax, dword ptr [ecx]\n",
+      "new": "        mov eax, dword ptr [ecx + 4]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "key-slot-retaddr",
+      "source": "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp",
+      "old": "        mov edi, dword ptr [esp + 0x14]\n",
+      "new": "        mov edi, dword ptr [esp + 0x10]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "key-test-parity",
+      "source": "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp",
+      "old": "        test edi, edi\n",
+      "new": "        test edi, 1\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "key-branch-invert",
+      "source": "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp",
+      "old": "        test edi, edi\n        je L_0047ed90_051\n",
+      "new": "        test edi, edi\n        jne L_0047ed90_051\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "end-load-begin",
+      "source": "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp",
+      "old": "        mov edx, dword ptr [eax + 4]\n        mov ebx, dword ptr [eax]\n",
+      "new": "        mov edx, dword ptr [eax]\n        mov ebx, dword ptr [eax]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "begin-load-end",
+      "source": "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp",
+      "old": "        mov edx, dword ptr [eax + 4]\n        mov ebx, dword ptr [eax]\n",
+      "new": "        mov edx, dword ptr [eax + 4]\n        mov ebx, dword ptr [eax + 4]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "loop-compare-zero",
+      "source": "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp",
+      "old": "        cmp dword ptr [ebx], edi\n",
+      "new": "        cmp dword ptr [ebx], ecx\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "loop-match-branch",
+      "source": "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp",
+      "old": "        je L_0047ed90_047\n",
+      "new": "        jne L_0047ed90_047\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "loop-index-inc",
+      "source": "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp",
+      "old": "        inc ecx\n",
+      "new": "        add ecx, 2\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "loop-pointer-step",
+      "source": "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp",
+      "old": "        add edx, 4\n",
+      "new": "        add edx, 8\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "loop-bound-swap",
+      "source": "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp",
+      "old": "        cmp ecx, ebx\n",
+      "new": "        cmp ebx, ecx\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "loop-count-recompute",
+      "source": "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp",
+      "old": "        mov ebx, dword ptr [eax + 4]\n        mov ebp, dword ptr [eax]\n        sub ebx, ebp\n",
+      "new": "        mov ebx, dword ptr [eax]\n        mov ebp, dword ptr [eax]\n        sub ebx, ebp\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "loop-index-init",
+      "source": "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp",
+      "old": "        xor ecx, ecx\n",
+      "new": "        mov ecx, 1\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "found-index-scale",
+      "source": "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp",
+      "old": "        mov eax, dword ptr [esi + ecx*4]\n",
+      "new": "        mov eax, dword ptr [esi + ecx*8]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "fallback-begin-offset",
+      "source": "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp",
+      "old": "L_0047ed90_03c:\n        mov eax, dword ptr [eax]\n        pop edi\n",
+      "new": "L_0047ed90_03c:\n        mov eax, dword ptr [eax + 4]\n        pop edi\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "fallback-deref-offset",
+      "source": "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp",
+      "old": "        pop ebp\n        mov eax, dword ptr [eax]\n        pop ebx\n",
+      "new": "        pop ebp\n        mov eax, dword ptr [eax + 4]\n        pop ebx\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "early-null-eax",
+      "source": "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp",
+      "old": "        xor eax, eax\n",
+      "new": "        mov eax, ebx\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "nonvolatile-swap",
+      "source": "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp",
+      "old": "L_0047ed90_03c:\n        mov eax, dword ptr [eax]\n        pop edi\n        pop esi\n",
+      "new": "L_0047ed90_03c:\n        mov eax, dword ptr [eax]\n        pop esi\n        pop esi\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "ret-cleanup",
+      "source": "game/proofs/2247-startup-layer-0047ed90/startup_layer_0047ed90_2247.cpp",
+      "old": "        mov eax, dword ptr [eax]\n        pop ebx\n        ret 4\nL_0047ed90_047:\n",
+      "new": "        mov eax, dword ptr [eax]\n        pop ebx\n        ret\nL_0047ed90_047:\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    }
+  ],
+  "timeout_seconds": 600
+}

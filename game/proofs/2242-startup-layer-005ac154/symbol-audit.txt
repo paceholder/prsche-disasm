@@ -1,0 +1,21 @@
+### od-0.obj
+local\tools\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\dumpbin.exe /nologo /symbols local/experiments/v2-layer-005ac154-2242/003/od-0.obj
+009 00000000 UNDEF  notype ()    External     | ?exit_registry_lock_api_005a4ba4@porsche@@YAXI@Z (void __cdecl porsche::exit_registry_lock_api_005a4ba4(unsigned int))
+00A 00000000 UNDEF  notype ()    External     | ?exit_registry_unlock_api_005a4c05@porsche@@YAXI@Z (void __cdecl porsche::exit_registry_unlock_api_005a4c05(unsigned int))
+00B 00000000 UNDEF  notype ()    External     | ?callee_005ac182@porsche@@YAXXZ (void __cdecl porsche::callee_005ac182(void))
+00C 00000000 SECT3  notype ()    External     | ?callee_005ac154@porsche@@YAXXZ (void __cdecl porsche::callee_005ac154(void))
+00D 00000000 UNDEF  notype       External     | ?time_init_guard_006aff90@porsche@@3IA (unsigned int porsche::time_init_guard_006aff90)
+### o2-0.obj
+local\tools\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\dumpbin.exe /nologo /symbols local/experiments/v2-layer-005ac154-2242/003/o2-0.obj
+009 00000000 UNDEF  notype ()    External     | ?exit_registry_lock_api_005a4ba4@porsche@@YAXI@Z (void __cdecl porsche::exit_registry_lock_api_005a4ba4(unsigned int))
+00A 00000000 UNDEF  notype ()    External     | ?exit_registry_unlock_api_005a4c05@porsche@@YAXI@Z (void __cdecl porsche::exit_registry_unlock_api_005a4c05(unsigned int))
+00B 00000000 UNDEF  notype ()    External     | ?callee_005ac182@porsche@@YAXXZ (void __cdecl porsche::callee_005ac182(void))
+00C 00000000 SECT3  notype ()    External     | ?callee_005ac154@porsche@@YAXXZ (void __cdecl porsche::callee_005ac154(void))
+00D 00000000 UNDEF  notype       External     | ?time_init_guard_006aff90@porsche@@3IA (unsigned int porsche::time_init_guard_006aff90)
+### fixture.obj
+local\tools\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\dumpbin.exe /nologo /symbols local/experiments/v2-layer-005ac154-2242/003/fixture.obj
+009 00000000 SECT3  notype ()    External     | ?exit_registry_lock_api_005a4ba4@porsche@@YAXI@Z (void __cdecl porsche::exit_registry_lock_api_005a4ba4(unsigned int))
+00C 00000000 SECT4  notype ()    External     | ?exit_registry_unlock_api_005a4c05@porsche@@YAXI@Z (void __cdecl porsche::exit_registry_unlock_api_005a4c05(unsigned int))
+00F 00000000 SECT5  notype       External     | ?time_init_guard_006aff90@porsche@@3IA (unsigned int porsche::time_init_guard_006aff90)
+012 00000000 SECT6  notype ()    External     | ?callee_005ac182@porsche@@YAXXZ (void __cdecl porsche::callee_005ac182(void))
+04C 00000000 UNDEF  notype ()    External     | ?callee_005ac154@porsche@@YAXXZ (void __cdecl porsche::callee_005ac154(void))

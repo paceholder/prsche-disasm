@@ -1,0 +1,119 @@
+{
+  "run": 2242,
+  "experiment": "local/experiments/v2-layer-005ac154-2242",
+  "original_pe": "local/game/Porsche.exe",
+  "original_sha256": "ddd748fdbe6d2030e31f9257a4e01852749460b6b58560a6b4a8559d3799ff39",
+  "sources": [
+    "game/proofs/2242-startup-layer-005ac154/startup_layer_005ac154_2242.cpp"
+  ],
+  "fixture": "game/proofs/2242-startup-layer-005ac154/native-fixture.cpp.in",
+  "include_dirs": [
+    "game/proofs/2242-startup-layer-005ac154",
+    "iterations/v2/001-original-recovery/source/include"
+  ],
+  "headers": [
+    "game/proofs/2242-startup-layer-005ac154/startup_layer_005ac154_2242.hpp",
+    "game/proofs/2242-startup-layer-005ac154/startup_layer_005ac154_2242_owner.hpp",
+    "iterations/v2/001-original-recovery/source/include/porsche/exit_registry.hpp"
+  ],
+  "pass_marker": "startup_layer_005ac154_2242_original_x86_vs_cpp=PASS cases=",
+  "original_bodies": [
+    {
+      "va": "005ac154",
+      "bytes": 46,
+      "sha256": "fe7be40674f99332a976c20cfd3c9c515831f0b4a9cdf269774511816c335bb1",
+      "token": "@BODY_005AC154@"
+    }
+  ],
+  "mutations": [
+    {
+      "name": "initial-cmp",
+      "source": "game/proofs/2242-startup-layer-005ac154/startup_layer_005ac154_2242.cpp",
+      "old": "        cmp dword ptr [time_init_guard_006aff90], 0\n        jne L_005ac154_02d\n",
+      "new": "        cmp dword ptr [time_init_guard_006aff90], 1\n        jne L_005ac154_02d\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "initial-branch-flip",
+      "source": "game/proofs/2242-startup-layer-005ac154/startup_layer_005ac154_2242.cpp",
+      "old": "        jne L_005ac154_02d\n        push 0xb\n        call exit_registry_lock_api_005a4ba4\n",
+      "new": "        je L_005ac154_02d\n        push 0xb\n        call exit_registry_lock_api_005a4ba4\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "second-cmp",
+      "source": "game/proofs/2242-startup-layer-005ac154/startup_layer_005ac154_2242.cpp",
+      "old": "        cmp dword ptr [time_init_guard_006aff90], 0\n        pop ecx\n        jne L_005ac154_025\n",
+      "new": "        cmp dword ptr [time_init_guard_006aff90], 1\n        pop ecx\n        jne L_005ac154_025\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "second-branch-flip",
+      "source": "game/proofs/2242-startup-layer-005ac154/startup_layer_005ac154_2242.cpp",
+      "old": "        jne L_005ac154_025\n        call callee_005ac182\n",
+      "new": "        je L_005ac154_025\n        call callee_005ac182\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "lock-id",
+      "source": "game/proofs/2242-startup-layer-005ac154/startup_layer_005ac154_2242.cpp",
+      "old": "        push 0xb\n        call exit_registry_lock_api_005a4ba4\n",
+      "new": "        push 0xc\n        call exit_registry_lock_api_005a4ba4\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "unlock-id",
+      "source": "game/proofs/2242-startup-layer-005ac154/startup_layer_005ac154_2242.cpp",
+      "old": "        push 0xb\n        call exit_registry_unlock_api_005a4c05\n",
+      "new": "        push 0xc\n        call exit_registry_unlock_api_005a4c05\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "init-call-skip",
+      "source": "game/proofs/2242-startup-layer-005ac154/startup_layer_005ac154_2242.cpp",
+      "old": "        call callee_005ac182\n        inc dword ptr [time_init_guard_006aff90]\n",
+      "new": "        nop\n        inc dword ptr [time_init_guard_006aff90]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "inc-to-add2",
+      "source": "game/proofs/2242-startup-layer-005ac154/startup_layer_005ac154_2242.cpp",
+      "old": "        inc dword ptr [time_init_guard_006aff90]\n",
+      "new": "        add dword ptr [time_init_guard_006aff90], 2\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "inc-to-dec",
+      "source": "game/proofs/2242-startup-layer-005ac154/startup_layer_005ac154_2242.cpp",
+      "old": "        inc dword ptr [time_init_guard_006aff90]\n",
+      "new": "        dec dword ptr [time_init_guard_006aff90]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "unlock-call-target",
+      "source": "game/proofs/2242-startup-layer-005ac154/startup_layer_005ac154_2242.cpp",
+      "old": "        call exit_registry_unlock_api_005a4c05\n        pop ecx\nL_005ac154_02d:\n        ret\n",
+      "new": "        call exit_registry_lock_api_005a4ba4\n        pop ecx\nL_005ac154_02d:\n        ret\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "ret-cleanup",
+      "source": "game/proofs/2242-startup-layer-005ac154/startup_layer_005ac154_2242.cpp",
+      "old": "        pop ecx\nL_005ac154_02d:\n        ret\n",
+      "new": "        pop ecx\nL_005ac154_02d:\n        ret 4\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    }
+  ],
+  "timeout_seconds": 600
+}

@@ -1,0 +1,12 @@
+### od-0.obj
+local\tools\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\dumpbin.exe /nologo /symbols local/experiments/v2-layer-00483320-2245/001/od-0.obj
+009 00000000 SECT3  notype ()    External     | ?callee_00483320@porsche@@YIPAXPAX0@Z (void * __fastcall porsche::callee_00483320(void *,void *))
+00A 00000000 UNDEF  notype       External     | ?session_player_fallback_vector_005bb2b0@porsche@@3QBMB (float const * const porsche::session_player_fallback_vector_005bb2b0)
+### o2-0.obj
+local\tools\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\dumpbin.exe /nologo /symbols local/experiments/v2-layer-00483320-2245/001/o2-0.obj
+009 00000000 SECT3  notype ()    External     | ?callee_00483320@porsche@@YIPAXPAX0@Z (void * __fastcall porsche::callee_00483320(void *,void *))
+00A 00000000 UNDEF  notype       External     | ?session_player_fallback_vector_005bb2b0@porsche@@3QBMB (float const * const porsche::session_player_fallback_vector_005bb2b0)
+### fixture.obj
+local\tools\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\dumpbin.exe /nologo /symbols local/experiments/v2-layer-00483320-2245/001/fixture.obj
+009 00000000 SECT3  notype       External     | ?session_player_fallback_vector_005bb2b0@porsche@@3QBMB (float const * const porsche::session_player_fallback_vector_005bb2b0)
+03C 00000000 UNDEF  notype ()    External     | ?callee_00483320@porsche@@YIPAXPAX0@Z (void * __fastcall porsche::callee_00483320(void *,void *))

@@ -1,0 +1,12 @@
+### od-0.obj
+local\tools\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\dumpbin.exe /nologo /symbols local/experiments/v2-layer-0045a910-2244/001/od-0.obj
+009 00000000 SECT3  notype ()    External     | ?callee_0045a910@porsche@@YIMPAX0M@Z (float __fastcall porsche::callee_0045a910(void *,void *,float))
+00A 00000000 UNDEF  notype       External     | ?_DAT_005b24a8@@3MA (float _DAT_005b24a8)
+### o2-0.obj
+local\tools\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\dumpbin.exe /nologo /symbols local/experiments/v2-layer-0045a910-2244/001/o2-0.obj
+009 00000000 SECT3  notype ()    External     | ?callee_0045a910@porsche@@YIMPAX0M@Z (float __fastcall porsche::callee_0045a910(void *,void *,float))
+00A 00000000 UNDEF  notype       External     | ?_DAT_005b24a8@@3MA (float _DAT_005b24a8)
+### fixture.obj
+local\tools\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\dumpbin.exe /nologo /symbols local/experiments/v2-layer-0045a910-2244/001/fixture.obj
+009 00000000 SECT3  notype       External     | ?_DAT_005b24a8@@3MA (float _DAT_005b24a8)
+040 00000000 UNDEF  notype ()    External     | ?callee_0045a910@porsche@@YIMPAX0M@Z (float __fastcall porsche::callee_0045a910(void *,void *,float))

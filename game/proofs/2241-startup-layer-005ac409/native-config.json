@@ -1,0 +1,95 @@
+{
+  "run": 2241,
+  "experiment": "local/experiments/v2-layer-005ac409-2241",
+  "original_pe": "local/game/Porsche.exe",
+  "original_sha256": "ddd748fdbe6d2030e31f9257a4e01852749460b6b58560a6b4a8559d3799ff39",
+  "sources": [
+    "game/proofs/2241-startup-layer-005ac409/startup_layer_005ac409_2241.cpp"
+  ],
+  "fixture": "game/proofs/2241-startup-layer-005ac409/native-fixture.cpp.in",
+  "include_dirs": [
+    "game/proofs/2241-startup-layer-005ac409",
+    "iterations/v2/001-original-recovery/source/include"
+  ],
+  "headers": [
+    "game/proofs/2241-startup-layer-005ac409/startup_layer_005ac409_2241.hpp",
+    "game/proofs/2241-startup-layer-005ac409/startup_layer_005ac409_2241_owner.hpp",
+    "iterations/v2/001-original-recovery/source/include/porsche/exit_registry.hpp"
+  ],
+  "pass_marker": "startup_layer_005ac409_2241_original_x86_vs_cpp=PASS cases=",
+  "original_bodies": [
+    {
+      "va": "005ac409",
+      "bytes": 33,
+      "sha256": "6e075c82073b473207161ded9c01ac1efc502d76ce1a882e02ce1eba1953ac2c",
+      "token": "@BODY_005AC409@"
+    }
+  ],
+  "mutations": [
+    {
+      "name": "lock-id",
+      "source": "game/proofs/2241-startup-layer-005ac409/startup_layer_005ac409_2241.cpp",
+      "old": "        push 0xb\n        call exit_registry_lock_api_005a4ba4\n",
+      "new": "        push 0xc\n        call exit_registry_lock_api_005a4ba4\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "out-arg-offset",
+      "source": "game/proofs/2241-startup-layer-005ac409/startup_layer_005ac409_2241.cpp",
+      "old": "        push dword ptr [esp + 0xc]\n        call callee_005ac42a\n",
+      "new": "        push dword ptr [esp + 0x8]\n        call callee_005ac42a\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "result-register",
+      "source": "game/proofs/2241-startup-layer-005ac409/startup_layer_005ac409_2241.cpp",
+      "old": "        mov esi, eax\n        call exit_registry_unlock_api_005a4c05\n",
+      "new": "        xor esi, esi\n        call exit_registry_unlock_api_005a4c05\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "unlock-id",
+      "source": "game/proofs/2241-startup-layer-005ac409/startup_layer_005ac409_2241.cpp",
+      "old": "        push 0xb\n        mov esi, eax\n        call exit_registry_unlock_api_005a4c05\n",
+      "new": "        push 0xc\n        mov esi, eax\n        call exit_registry_unlock_api_005a4c05\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "return-register",
+      "source": "game/proofs/2241-startup-layer-005ac409/startup_layer_005ac409_2241.cpp",
+      "old": "        mov eax, esi\n        pop esi\n        ret\n",
+      "new": "        xor eax, eax\n        pop esi\n        ret\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "ret-cleanup",
+      "source": "game/proofs/2241-startup-layer-005ac409/startup_layer_005ac409_2241.cpp",
+      "old": "        pop esi\n        ret\n",
+      "new": "        pop esi\n        ret 4\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "lock-call-target",
+      "source": "game/proofs/2241-startup-layer-005ac409/startup_layer_005ac409_2241.cpp",
+      "old": "        call exit_registry_lock_api_005a4ba4\n",
+      "new": "        call exit_registry_unlock_api_005a4c05\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "lookup-call-target",
+      "source": "game/proofs/2241-startup-layer-005ac409/startup_layer_005ac409_2241.cpp",
+      "old": "        call callee_005ac42a\n",
+      "new": "        call exit_registry_lock_api_005a4ba4\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    }
+  ],
+  "timeout_seconds": 600
+}

@@ -1,0 +1,158 @@
+{
+  "run": 2244,
+  "experiment": "local/experiments/v2-layer-0045a910-2244",
+  "original_pe": "local/game/Porsche.exe",
+  "original_sha256": "ddd748fdbe6d2030e31f9257a4e01852749460b6b58560a6b4a8559d3799ff39",
+  "sources": [
+    "game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244.cpp"
+  ],
+  "fixture": "game/proofs/2244-startup-layer-0045a910/native-fixture.cpp.in",
+  "include_dirs": [
+    "game/proofs/2244-startup-layer-0045a910",
+    "iterations/v2/001-original-recovery/source/include"
+  ],
+  "headers": [
+    "game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244.hpp",
+    "game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244_owner.hpp"
+  ],
+  "pass_marker": "startup_layer_0045a910_2244_original_x86_vs_cpp=PASS cases=",
+  "original_bodies": [
+    {
+      "va": "0045a910",
+      "bytes": 47,
+      "sha256": "c9433d45240a73a668b71c47d5d3b7179d973bec531587a504ab02e29ae00b2e",
+      "token": "@BODY_0045A910@"
+    }
+  ],
+  "mutations": [
+    {
+      "name": "data-constant-zero",
+      "source": "game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244.cpp",
+      "old": "        fld dword ptr [_DAT_005b24a8]\n",
+      "new": "        fldz\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "first-index-swap",
+      "source": "game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244.cpp",
+      "old": "        mov edx, dword ptr [ecx + 0xc]\n",
+      "new": "        mov edx, dword ptr [ecx + 8]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "base-source-alt",
+      "source": "game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244.cpp",
+      "old": "        mov eax, dword ptr [ecx]\n",
+      "new": "        mov eax, dword ptr [ecx + 4]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "second-index-swap",
+      "source": "game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244.cpp",
+      "old": "        mov ecx, dword ptr [ecx + 8]\n",
+      "new": "        mov ecx, dword ptr [ecx + 0xc]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "first-sub-to-add",
+      "source": "game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244.cpp",
+      "old": "        fsub dword ptr [esp + 4]\n",
+      "new": "        fadd dword ptr [esp + 4]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "first-stride-mul",
+      "source": "game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244.cpp",
+      "old": "        lea edx, [edx + edx*2]\n",
+      "new": "        lea edx, [edx + edx*4]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "first-stride-shift",
+      "source": "game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244.cpp",
+      "old": "        shl edx, 4\n",
+      "new": "        shl edx, 3\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "first-record-field",
+      "source": "game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244.cpp",
+      "old": "        fmul dword ptr [edx + eax + 0x1c]\n",
+      "new": "        fmul dword ptr [edx + eax + 0x20]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "first-mul-to-add",
+      "source": "game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244.cpp",
+      "old": "        fmul dword ptr [edx + eax + 0x1c]\n",
+      "new": "        fadd dword ptr [edx + eax + 0x1c]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "weight-load-one",
+      "source": "game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244.cpp",
+      "old": "        fld dword ptr [esp + 4]\n",
+      "new": "        fld1\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "second-stride-mul",
+      "source": "game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244.cpp",
+      "old": "        lea ecx, [ecx + ecx*2]\n",
+      "new": "        lea ecx, [ecx + ecx*4]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "second-stride-shift",
+      "source": "game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244.cpp",
+      "old": "        shl ecx, 4\n",
+      "new": "        shl ecx, 3\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "second-record-field",
+      "source": "game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244.cpp",
+      "old": "        fmul dword ptr [ecx + eax + 0x1c]\n",
+      "new": "        fmul dword ptr [ecx + eax + 0x20]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "second-mul-to-sub",
+      "source": "game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244.cpp",
+      "old": "        fmul dword ptr [ecx + eax + 0x1c]\n",
+      "new": "        fsub dword ptr [ecx + eax + 0x1c]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "faddp-to-fsubp",
+      "source": "game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244.cpp",
+      "old": "        faddp st(1),st\n",
+      "new": "        fsubp st(1),st\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "ret-cleanup",
+      "source": "game/proofs/2244-startup-layer-0045a910/startup_layer_0045a910_2244.cpp",
+      "old": "        ret 4\n",
+      "new": "        ret\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    }
+  ],
+  "timeout_seconds": 600
+}

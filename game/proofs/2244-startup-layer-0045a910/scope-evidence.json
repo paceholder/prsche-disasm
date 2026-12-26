@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "run": 2244,
+  "module": "Porsche.exe",
+  "sha256": "ddd748fdbe6d2030e31f9257a4e01852749460b6b58560a6b4a8559d3799ff39",
+  "query": "0045a910 frontier unresolved callee_0045a910: read-only 005b24a8 and indexed interpolation",
+  "entries": [
+    {
+      "entry_va": "0045a910",
+      "symbol": "callee_0045a910",
+      "automatic_index": {
+        "entry_va": "0045a910",
+        "name": "FUN_0045a910",
+        "signature": "undefined FUN_0045a910(void)",
+        "ranges": [
+          [
+            "0045a910",
+            "0045a93e"
+          ]
+        ],
+        "body_bytes": 47,
+        "thunk": false,
+        "external": false,
+        "source": "DEFAULT"
+      },
+      "body_ranges": [
+        [
+          "0045a910",
+          "0045a93e"
+        ]
+      ],
+      "body_bytes": 47,
+      "body_sha256": "c9433d45240a73a668b71c47d5d3b7179d973bec531587a504ab02e29ae00b2e",
+      "instruction_count": 14,
+      "instructions": [
+        {
+          "va": "0045a910",
+          "hex": "8b510c",
+          "instruction": "mov edx, dword ptr [ecx + 0xc]"
+        },
+        {
+          "va": "0045a913",
+          "hex": "8b01",
+          "instruction": "mov eax, dword ptr [ecx]"
+        },
+        {
+          "va": "0045a915",
+          "hex": "d905a8245b00",
+          "instruction": "fld dword ptr [0x5b24a8]"
+        },
+        {
+          "va": "0045a91b",
+          "hex": "d8642404",
+          "instruction": "fsub dword ptr [esp + 4]"
+        },
+        {
+          "va": "0045a91f",
+          "hex": "8b4908",
+          "instruction": "mov ecx, dword ptr [ecx + 8]"
+        },
+        {
+          "va": "0045a922",
+          "hex": "8d1452",
+          "instruction": "lea edx, [edx + edx*2]"
+        },
+        {
+          "va": "0045a925",
+          "hex": "c1e204",
+          "instruction": "shl edx, 4"
+        },
+        {
+          "va": "0045a928",
+          "hex": "d84c021c",
+          "instruction": "fmul dword ptr [edx + eax + 0x1c]"
+        },
+        {
+          "va": "0045a92c",
+          "hex": "d9442404",
+          "instruction": "fld dword ptr [esp + 4]"
+        },
+        {
+          "va": "0045a930",
+          "hex": "8d0c49",
+          "instruction": "lea ecx, [ecx + ecx*2]"
+        },
+        {
+          "va": "0045a933",
+          "hex": "c1e104",
+          "instruction": "shl ecx, 4"
+        },
+        {
+          "va": "0045a936",
+          "hex": "d84c011c",
+          "instruction": "fmul dword ptr [ecx + eax + 0x1c]"
+        },
+        {
+          "va": "0045a93a",
+          "hex": "dec1",
+          "instruction": "faddp st(1)"
+        },
+        {
+          "va": "0045a93c",
+          "hex": "c20400",
+          "instruction": "ret 4"
+        }
+      ],
+      "relocations": [
+        {
+          "offset": 7,
+          "type": 6,
+          "target": "005b24a8",
+          "symbol": "_DAT_005b24a8"
+        }
+      ],
+      "exits": [
+        "0045a93c"
+      ]
+    }
+  ],
+  "direct_calls": {},
+  "data": []
+}

@@ -1,0 +1,86 @@
+{
+  "run": 2240,
+  "experiment": "local/experiments/v2-layer-0043c6d0-2240",
+  "original_pe": "local/game/Porsche.exe",
+  "original_sha256": "ddd748fdbe6d2030e31f9257a4e01852749460b6b58560a6b4a8559d3799ff39",
+  "sources": [
+    "game/proofs/2240-startup-layer-0043c6d0/startup_layer_0043c6d0_2240.cpp"
+  ],
+  "fixture": "game/proofs/2240-startup-layer-0043c6d0/native-fixture.cpp.in",
+  "include_dirs": [
+    "game/proofs/2240-startup-layer-0043c6d0",
+    "iterations/v2/001-original-recovery/source/include"
+  ],
+  "headers": [
+    "game/proofs/2240-startup-layer-0043c6d0/startup_layer_0043c6d0_2240.hpp",
+    "game/proofs/2240-startup-layer-0043c6d0/startup_layer_0043c6d0_2240_owner.hpp"
+  ],
+  "pass_marker": "startup_layer_0043c6d0_2240_original_x86_vs_cpp=PASS cases=",
+  "original_bodies": [
+    {
+      "va": "0043c6d0",
+      "bytes": 12,
+      "sha256": "7594422af09aa9c0793319aa7e20c78f018a976421cc8bbcb7e5ecc22d012bf4",
+      "token": "@BODY_0043C6D0@"
+    }
+  ],
+  "mutations": [
+    {
+      "name": "mask-bit",
+      "source": "game/proofs/2240-startup-layer-0043c6d0/startup_layer_0043c6d0_2240.cpp",
+      "old": "        test byte ptr [ecx + 4], 2\n",
+      "new": "        test byte ptr [ecx + 4], 1\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "test-offset",
+      "source": "game/proofs/2240-startup-layer-0043c6d0/startup_layer_0043c6d0_2240.cpp",
+      "old": "        test byte ptr [ecx + 4], 2\n",
+      "new": "        test byte ptr [ecx + 5], 2\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "load-offset",
+      "source": "game/proofs/2240-startup-layer-0043c6d0/startup_layer_0043c6d0_2240.cpp",
+      "old": "        mov eax, dword ptr [ecx + 0xc]\n",
+      "new": "        mov eax, dword ptr [ecx + 0x8]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "branch-flip",
+      "source": "game/proofs/2240-startup-layer-0043c6d0/startup_layer_0043c6d0_2240.cpp",
+      "old": "        je L_0043c6d0_00b\n",
+      "new": "        jne L_0043c6d0_00b\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "add-operand",
+      "source": "game/proofs/2240-startup-layer-0043c6d0/startup_layer_0043c6d0_2240.cpp",
+      "old": "        add eax, ecx\n",
+      "new": "        sub eax, ecx\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "add-missing",
+      "source": "game/proofs/2240-startup-layer-0043c6d0/startup_layer_0043c6d0_2240.cpp",
+      "old": "        add eax, ecx\n",
+      "new": "        nop\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "ret-cleanup",
+      "source": "game/proofs/2240-startup-layer-0043c6d0/startup_layer_0043c6d0_2240.cpp",
+      "old": "L_0043c6d0_00b:\n        ret\n",
+      "new": "L_0043c6d0_00b:\n        ret 4\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    }
+  ],
+  "timeout_seconds": 600
+}

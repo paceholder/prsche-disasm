@@ -1,0 +1,12 @@
+### od-0.obj
+local\tools\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\dumpbin.exe /nologo /symbols local/experiments/v2-layer-00466220-2246/003/od-0.obj
+009 00000000 UNDEF  notype ()    External     | ?transform_vectors_00532a40@porsche@@YAXHPBMPBXPAM@Z (void __cdecl porsche::transform_vectors_00532a40(int,float const *,void const *,float *))
+00A 00000000 SECT3  notype ()    External     | ?callee_00466220@porsche@@YIXPAX00@Z (void __fastcall porsche::callee_00466220(void *,void *,void *))
+### o2-0.obj
+local\tools\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\dumpbin.exe /nologo /symbols local/experiments/v2-layer-00466220-2246/003/o2-0.obj
+009 00000000 UNDEF  notype ()    External     | ?transform_vectors_00532a40@porsche@@YAXHPBMPBXPAM@Z (void __cdecl porsche::transform_vectors_00532a40(int,float const *,void const *,float *))
+00A 00000000 SECT3  notype ()    External     | ?callee_00466220@porsche@@YIXPAX00@Z (void __fastcall porsche::callee_00466220(void *,void *,void *))
+### fixture.obj
+local\tools\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\dumpbin.exe /nologo /symbols local/experiments/v2-layer-00466220-2246/003/fixture.obj
+046 00000000 SECTE  notype ()    External     | ?transform_vectors_00532a40@porsche@@YAXHPBMPBXPAM@Z (void __cdecl porsche::transform_vectors_00532a40(int,float const *,void const *,float *))
+047 00000000 UNDEF  notype ()    External     | ?callee_00466220@porsche@@YIXPAX00@Z (void __fastcall porsche::callee_00466220(void *,void *,void *))

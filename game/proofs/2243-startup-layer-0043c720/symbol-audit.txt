@@ -1,0 +1,12 @@
+### od-0.obj
+local\tools\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\dumpbin.exe /nologo /symbols local/experiments/v2-layer-0043c720-2243/001/od-0.obj
+009 00000000 UNDEF  notype ()    External     | ?entry_lookup_0059f7c0@porsche@@YIHPAX0PBD@Z (int __fastcall porsche::entry_lookup_0059f7c0(void *,void *,char const *))
+00A 00000000 SECT3  notype ()    External     | ?callee_0043c720@porsche@@YIPAXPAX00IH@Z (void * __fastcall porsche::callee_0043c720(void *,void *,void *,unsigned int,int))
+### o2-0.obj
+local\tools\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\dumpbin.exe /nologo /symbols local/experiments/v2-layer-0043c720-2243/001/o2-0.obj
+009 00000000 UNDEF  notype ()    External     | ?entry_lookup_0059f7c0@porsche@@YIHPAX0PBD@Z (int __fastcall porsche::entry_lookup_0059f7c0(void *,void *,char const *))
+00A 00000000 SECT3  notype ()    External     | ?callee_0043c720@porsche@@YIPAXPAX00IH@Z (void * __fastcall porsche::callee_0043c720(void *,void *,void *,unsigned int,int))
+### fixture.obj
+local\tools\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\dumpbin.exe /nologo /symbols local/experiments/v2-layer-0043c720-2243/001/fixture.obj
+009 00000000 SECT3  notype ()    External     | ?entry_lookup_0059f7c0@porsche@@YIHPAX0PBD@Z (int __fastcall porsche::entry_lookup_0059f7c0(void *,void *,char const *))
+046 00000000 UNDEF  notype ()    External     | ?callee_0043c720@porsche@@YIPAXPAX00IH@Z (void * __fastcall porsche::callee_0043c720(void *,void *,void *,unsigned int,int))

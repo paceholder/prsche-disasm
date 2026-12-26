@@ -1,0 +1,287 @@
+{
+  "schema": 1,
+  "run": 2247,
+  "module": "Porsche.exe",
+  "sha256": "ddd748fdbe6d2030e31f9257a4e01852749460b6b58560a6b4a8559d3799ff39",
+  "query": "0047ed90 frontier unresolved callee_0047ed90: vector record-key lookup",
+  "entries": [
+    {
+      "entry_va": "0047ed90",
+      "symbol": "callee_0047ed90",
+      "automatic_index": {
+        "entry_va": "0047ed90",
+        "name": "FUN_0047ed90",
+        "signature": "undefined FUN_0047ed90(void)",
+        "ranges": [
+          [
+            "0047ed90",
+            "0047ede9"
+          ]
+        ],
+        "body_bytes": 90,
+        "thunk": false,
+        "external": false,
+        "source": "DEFAULT"
+      },
+      "body_ranges": [
+        [
+          "0047ed90",
+          "0047ede9"
+        ]
+      ],
+      "body_bytes": 90,
+      "body_sha256": "7d2520e0c8e65145410a34b29309b81345c7545ce36a3031059a4619b9b7960f",
+      "instruction_count": 48,
+      "instructions": [
+        {
+          "va": "0047ed90",
+          "hex": "8b01",
+          "instruction": "mov eax, dword ptr [ecx]"
+        },
+        {
+          "va": "0047ed92",
+          "hex": "53",
+          "instruction": "push ebx"
+        },
+        {
+          "va": "0047ed93",
+          "hex": "55",
+          "instruction": "push ebp"
+        },
+        {
+          "va": "0047ed94",
+          "hex": "56",
+          "instruction": "push esi"
+        },
+        {
+          "va": "0047ed95",
+          "hex": "85c0",
+          "instruction": "test eax, eax"
+        },
+        {
+          "va": "0047ed97",
+          "hex": "57",
+          "instruction": "push edi"
+        },
+        {
+          "va": "0047ed98",
+          "hex": "7447",
+          "instruction": "je 0x47ede1"
+        },
+        {
+          "va": "0047ed9a",
+          "hex": "8b7c2414",
+          "instruction": "mov edi, dword ptr [esp + 0x14]"
+        },
+        {
+          "va": "0047ed9e",
+          "hex": "85ff",
+          "instruction": "test edi, edi"
+        },
+        {
+          "va": "0047eda0",
+          "hex": "743f",
+          "instruction": "je 0x47ede1"
+        },
+        {
+          "va": "0047eda2",
+          "hex": "8b5004",
+          "instruction": "mov edx, dword ptr [eax + 4]"
+        },
+        {
+          "va": "0047eda5",
+          "hex": "8b18",
+          "instruction": "mov ebx, dword ptr [eax]"
+        },
+        {
+          "va": "0047eda7",
+          "hex": "2bd3",
+          "instruction": "sub edx, ebx"
+        },
+        {
+          "va": "0047eda9",
+          "hex": "33c9",
+          "instruction": "xor ecx, ecx"
+        },
+        {
+          "va": "0047edab",
+          "hex": "c1fa02",
+          "instruction": "sar edx, 2"
+        },
+        {
+          "va": "0047edae",
+          "hex": "741c",
+          "instruction": "je 0x47edcc"
+        },
+        {
+          "va": "0047edb0",
+          "hex": "8bf3",
+          "instruction": "mov esi, ebx"
+        },
+        {
+          "va": "0047edb2",
+          "hex": "8bd6",
+          "instruction": "mov edx, esi"
+        },
+        {
+          "va": "0047edb4",
+          "hex": "8b1a",
+          "instruction": "mov ebx, dword ptr [edx]"
+        },
+        {
+          "va": "0047edb6",
+          "hex": "393b",
+          "instruction": "cmp dword ptr [ebx], edi"
+        },
+        {
+          "va": "0047edb8",
+          "hex": "741d",
+          "instruction": "je 0x47edd7"
+        },
+        {
+          "va": "0047edba",
+          "hex": "8b5804",
+          "instruction": "mov ebx, dword ptr [eax + 4]"
+        },
+        {
+          "va": "0047edbd",
+          "hex": "8b28",
+          "instruction": "mov ebp, dword ptr [eax]"
+        },
+        {
+          "va": "0047edbf",
+          "hex": "2bdd",
+          "instruction": "sub ebx, ebp"
+        },
+        {
+          "va": "0047edc1",
+          "hex": "41",
+          "instruction": "inc ecx"
+        },
+        {
+          "va": "0047edc2",
+          "hex": "c1fb02",
+          "instruction": "sar ebx, 2"
+        },
+        {
+          "va": "0047edc5",
+          "hex": "83c204",
+          "instruction": "add edx, 4"
+        },
+        {
+          "va": "0047edc8",
+          "hex": "3bcb",
+          "instruction": "cmp ecx, ebx"
+        },
+        {
+          "va": "0047edca",
+          "hex": "72e8",
+          "instruction": "jb 0x47edb4"
+        },
+        {
+          "va": "0047edcc",
+          "hex": "8b00",
+          "instruction": "mov eax, dword ptr [eax]"
+        },
+        {
+          "va": "0047edce",
+          "hex": "5f",
+          "instruction": "pop edi"
+        },
+        {
+          "va": "0047edcf",
+          "hex": "5e",
+          "instruction": "pop esi"
+        },
+        {
+          "va": "0047edd0",
+          "hex": "5d",
+          "instruction": "pop ebp"
+        },
+        {
+          "va": "0047edd1",
+          "hex": "8b00",
+          "instruction": "mov eax, dword ptr [eax]"
+        },
+        {
+          "va": "0047edd3",
+          "hex": "5b",
+          "instruction": "pop ebx"
+        },
+        {
+          "va": "0047edd4",
+          "hex": "c20400",
+          "instruction": "ret 4"
+        },
+        {
+          "va": "0047edd7",
+          "hex": "8b048e",
+          "instruction": "mov eax, dword ptr [esi + ecx*4]"
+        },
+        {
+          "va": "0047edda",
+          "hex": "5f",
+          "instruction": "pop edi"
+        },
+        {
+          "va": "0047eddb",
+          "hex": "5e",
+          "instruction": "pop esi"
+        },
+        {
+          "va": "0047eddc",
+          "hex": "5d",
+          "instruction": "pop ebp"
+        },
+        {
+          "va": "0047eddd",
+          "hex": "5b",
+          "instruction": "pop ebx"
+        },
+        {
+          "va": "0047edde",
+          "hex": "c20400",
+          "instruction": "ret 4"
+        },
+        {
+          "va": "0047ede1",
+          "hex": "5f",
+          "instruction": "pop edi"
+        },
+        {
+          "va": "0047ede2",
+          "hex": "5e",
+          "instruction": "pop esi"
+        },
+        {
+          "va": "0047ede3",
+          "hex": "5d",
+          "instruction": "pop ebp"
+        },
+        {
+          "va": "0047ede4",
+          "hex": "33c0",
+          "instruction": "xor eax, eax"
+        },
+        {
+          "va": "0047ede6",
+          "hex": "5b",
+          "instruction": "pop ebx"
+        },
+        {
+          "va": "0047ede7",
+          "hex": "c20400",
+          "instruction": "ret 4"
+        }
+      ],
+      "relocations": [],
+      "exits": [
+        "0047edd4",
+        "0047edde",
+        "0047ede7"
+      ]
+    }
+  ],
+  "direct_calls": {},
+  "data": []
+}

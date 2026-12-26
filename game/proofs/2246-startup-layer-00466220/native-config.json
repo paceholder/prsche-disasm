@@ -1,0 +1,222 @@
+{
+  "run": 2246,
+  "experiment": "local/experiments/v2-layer-00466220-2246",
+  "original_pe": "local/game/Porsche.exe",
+  "original_sha256": "ddd748fdbe6d2030e31f9257a4e01852749460b6b58560a6b4a8559d3799ff39",
+  "sources": [
+    "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp"
+  ],
+  "fixture": "game/proofs/2246-startup-layer-00466220/native-fixture.cpp.in",
+  "include_dirs": [
+    "game/proofs/2246-startup-layer-00466220",
+    "iterations/v2/001-original-recovery/source/include"
+  ],
+  "headers": [
+    "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.hpp",
+    "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246_owner.hpp"
+  ],
+  "pass_marker": "startup_layer_00466220_2246_original_x86_vs_cpp=PASS cases=",
+  "original_bodies": [
+    {
+      "va": "00466220",
+      "bytes": 84,
+      "sha256": "5ffc4bfc6da59e0ab9b2a84f6ef74f75818e2bc50a06ae267a4d852484efd2fa",
+      "token": "@BODY_00466220@"
+    }
+  ],
+  "mutations": [
+    {
+      "name": "arg-pointer-self",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        mov edx, dword ptr [esp + 0x10]\n",
+      "new": "        mov edx, ecx\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "copy-base-offset",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        lea eax, [ecx + 0x54]\n",
+      "new": "        lea eax, [ecx + 0x58]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "copy-src0",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        mov edi, dword ptr [edx]\n        mov esi, eax\n",
+      "new": "        mov edi, dword ptr [edx + 4]\n        mov esi, eax\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "copy-dst0",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        mov dword ptr [esi], edi\n",
+      "new": "        mov dword ptr [esi + 4], edi\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "copy-src1",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        mov edi, dword ptr [edx + 4]\n        mov dword ptr [esi + 4], edi\n",
+      "new": "        mov edi, dword ptr [edx + 8]\n        mov dword ptr [esi + 4], edi\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "copy-dst1",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        mov dword ptr [esi + 4], edi\n",
+      "new": "        mov dword ptr [esi + 8], edi\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "copy-src2",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        mov edx, dword ptr [edx + 8]\n",
+      "new": "        mov edx, dword ptr [edx]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "copy-dst2",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        mov dword ptr [esi + 8], edx\n",
+      "new": "        mov dword ptr [esi], edx\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "neg0-load",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        fld dword ptr [eax]\n        fchs\n        fstp dword ptr [esp + 8]\n",
+      "new": "        fld dword ptr [eax + 4]\n        fchs\n        fstp dword ptr [esp + 8]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "neg0-chs",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        fld dword ptr [eax]\n        fchs\n        fstp dword ptr [esp + 8]\n",
+      "new": "        fld dword ptr [eax]\n        nop\n        fstp dword ptr [esp + 8]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "neg1-load",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        fld dword ptr [ecx + 0x58]\n",
+      "new": "        fld dword ptr [ecx + 0x5c]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "neg1-chs",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        fld dword ptr [ecx + 0x58]\n        fchs\n        fstp dword ptr [esp + 0xc]\n",
+      "new": "        fld dword ptr [ecx + 0x58]\n        nop\n        fstp dword ptr [esp + 0xc]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "neg1-slot",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        fstp dword ptr [esp + 0xc]\n",
+      "new": "        fstp dword ptr [esp + 8]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "neg2-load",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        fld dword ptr [ecx + 0x5c]\n",
+      "new": "        fld dword ptr [ecx + 0x54]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "neg2-chs",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        fld dword ptr [ecx + 0x5c]\n        lea eax, [ecx + 0x24]\n        push eax\n        push ecx\n        lea ecx, [esp + 0x10]\n        fchs\n        fstp dword ptr [esp + 0x18]\n",
+      "new": "        fld dword ptr [ecx + 0x5c]\n        lea eax, [ecx + 0x24]\n        push eax\n        push ecx\n        lea ecx, [esp + 0x10]\n        nop\n        fstp dword ptr [esp + 0x18]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "neg2-slot",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        fstp dword ptr [esp + 0x18]\n",
+      "new": "        fstp dword ptr [esp + 0x14]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "dest-lea-offset",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        lea eax, [ecx + 0x24]\n",
+      "new": "        lea eax, [ecx + 0x28]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "source-lea-offset",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        lea ecx, [esp + 0x10]\n",
+      "new": "        lea ecx, [esp + 0x0c]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "arg-dest-swap",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        push eax\n        push ecx\n        lea ecx, [esp + 0x10]\n",
+      "new": "        push ecx\n        push ecx\n        lea ecx, [esp + 0x10]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "arg-matrix-swap",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        push ecx\n        lea ecx, [esp + 0x10]\n",
+      "new": "        push eax\n        lea ecx, [esp + 0x10]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "arg-source-swap",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        lea ecx, [esp + 0x10]\n        fchs\n        fstp dword ptr [esp + 0x18]\n        push ecx\n        push 1\n",
+      "new": "        lea ecx, [esp + 0x10]\n        fchs\n        fstp dword ptr [esp + 0x18]\n        push eax\n        push 1\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "count-two",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        push 1\n",
+      "new": "        push 2\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "nonvolatile-swap",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        pop edi\n        pop esi\n",
+      "new": "        pop esi\n        pop esi\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    },
+    {
+      "name": "ret-cleanup",
+      "source": "game/proofs/2246-startup-layer-00466220/startup_layer_00466220_2246.cpp",
+      "old": "        ret 4\n",
+      "new": "        ret\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence "
+    }
+  ],
+  "timeout_seconds": 600
+}

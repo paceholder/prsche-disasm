@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "run": 2240,
+  "module": "Porsche.exe",
+  "sha256": "ddd748fdbe6d2030e31f9257a4e01852749460b6b58560a6b4a8559d3799ff39",
+  "query": "0043c6d0 -> automatic index -> complete 12-byte self-contained body; fastcall ECX receiver, EDX ignored, no stack args, EAX return, plain RET; reads self+4 byte and self+0xc dword only; no callees/data",
+  "entries": [
+    {
+      "entry_va": "0043c6d0",
+      "symbol": "callee_0043c6d0",
+      "automatic_index": {
+        "entry_va": "0043c6d0",
+        "name": "FUN_0043c6d0",
+        "signature": "undefined FUN_0043c6d0(void)",
+        "ranges": [
+          [
+            "0043c6d0",
+            "0043c6db"
+          ]
+        ],
+        "body_bytes": 12,
+        "thunk": false,
+        "external": false,
+        "source": "DEFAULT"
+      },
+      "body_ranges": [
+        [
+          "0043c6d0",
+          "0043c6db"
+        ]
+      ],
+      "body_bytes": 12,
+      "body_sha256": "7594422af09aa9c0793319aa7e20c78f018a976421cc8bbcb7e5ecc22d012bf4",
+      "instruction_count": 5,
+      "instructions": [
+        {
+          "va": "0043c6d0",
+          "hex": "f6410402",
+          "instruction": "test byte ptr [ecx + 4], 2"
+        },
+        {
+          "va": "0043c6d4",
+          "hex": "8b410c",
+          "instruction": "mov eax, dword ptr [ecx + 0xc]"
+        },
+        {
+          "va": "0043c6d7",
+          "hex": "7402",
+          "instruction": "je 0x43c6db"
+        },
+        {
+          "va": "0043c6d9",
+          "hex": "03c1",
+          "instruction": "add eax, ecx"
+        },
+        {
+          "va": "0043c6db",
+          "hex": "c3",
+          "instruction": "ret "
+        }
+      ],
+      "relocations": [],
+      "exits": [
+        "0043c6db"
+      ]
+    }
+  ],
+  "direct_calls": {},
+  "data": []
+}

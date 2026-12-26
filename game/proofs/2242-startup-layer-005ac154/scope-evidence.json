@@ -1,0 +1,147 @@
+{
+  "schema": 1,
+  "run": 2242,
+  "module": "Porsche.exe",
+  "sha256": "ddd748fdbe6d2030e31f9257a4e01852749460b6b58560a6b4a8559d3799ff39",
+  "query": "005ac154 -> automatic index -> complete 46-byte body; cdecl no args, plain RET; guard cell 006aff90; lock 005a4ba4(0xb), optional init 005ac182, inc guard, unlock 005a4c05(0xb); callers 005a5563/005a8d49",
+  "entries": [
+    {
+      "entry_va": "005ac154",
+      "symbol": "callee_005ac154",
+      "automatic_index": {
+        "entry_va": "005ac154",
+        "name": "FUN_005ac154",
+        "signature": "undefined FUN_005ac154(void)",
+        "ranges": [
+          [
+            "005ac154",
+            "005ac181"
+          ]
+        ],
+        "body_bytes": 46,
+        "thunk": false,
+        "external": false,
+        "source": "DEFAULT"
+      },
+      "body_ranges": [
+        [
+          "005ac154",
+          "005ac181"
+        ]
+      ],
+      "body_bytes": 46,
+      "body_sha256": "fe7be40674f99332a976c20cfd3c9c515831f0b4a9cdf269774511816c335bb1",
+      "instruction_count": 13,
+      "instructions": [
+        {
+          "va": "005ac154",
+          "hex": "833d90ff6a0000",
+          "instruction": "cmp dword ptr [0x6aff90], 0"
+        },
+        {
+          "va": "005ac15b",
+          "hex": "7524",
+          "instruction": "jne 0x5ac181"
+        },
+        {
+          "va": "005ac15d",
+          "hex": "6a0b",
+          "instruction": "push 0xb"
+        },
+        {
+          "va": "005ac15f",
+          "hex": "e8408affff",
+          "instruction": "call 0x5a4ba4"
+        },
+        {
+          "va": "005ac164",
+          "hex": "833d90ff6a0000",
+          "instruction": "cmp dword ptr [0x6aff90], 0"
+        },
+        {
+          "va": "005ac16b",
+          "hex": "59",
+          "instruction": "pop ecx"
+        },
+        {
+          "va": "005ac16c",
+          "hex": "750b",
+          "instruction": "jne 0x5ac179"
+        },
+        {
+          "va": "005ac16e",
+          "hex": "e80f000000",
+          "instruction": "call 0x5ac182"
+        },
+        {
+          "va": "005ac173",
+          "hex": "ff0590ff6a00",
+          "instruction": "inc dword ptr [0x6aff90]"
+        },
+        {
+          "va": "005ac179",
+          "hex": "6a0b",
+          "instruction": "push 0xb"
+        },
+        {
+          "va": "005ac17b",
+          "hex": "e8858affff",
+          "instruction": "call 0x5a4c05"
+        },
+        {
+          "va": "005ac180",
+          "hex": "59",
+          "instruction": "pop ecx"
+        },
+        {
+          "va": "005ac181",
+          "hex": "c3",
+          "instruction": "ret "
+        }
+      ],
+      "relocations": [
+        {
+          "offset": 2,
+          "type": 6,
+          "target": "006aff90",
+          "symbol": "time_init_guard_006aff90"
+        },
+        {
+          "offset": 12,
+          "type": 20,
+          "target": "005a4ba4",
+          "symbol": "exit_registry_lock_api_005a4ba4"
+        },
+        {
+          "offset": 18,
+          "type": 6,
+          "target": "006aff90",
+          "symbol": "time_init_guard_006aff90"
+        },
+        {
+          "offset": 27,
+          "type": 20,
+          "target": "005ac182",
+          "symbol": "callee_005ac182"
+        },
+        {
+          "offset": 33,
+          "type": 6,
+          "target": "006aff90",
+          "symbol": "time_init_guard_006aff90"
+        },
+        {
+          "offset": 40,
+          "type": 20,
+          "target": "005a4c05",
+          "symbol": "exit_registry_unlock_api_005a4c05"
+        }
+      ],
+      "exits": [
+        "005ac181"
+      ]
+    }
+  ],
+  "direct_calls": {},
+  "data": []
+}

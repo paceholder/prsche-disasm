@@ -1,0 +1,152 @@
+{
+  "schema": 1,
+  "run": 2243,
+  "module": "Porsche.exe",
+  "sha256": "ddd748fdbe6d2030e31f9257a4e01852749460b6b58560a6b4a8559d3799ff39",
+  "query": "0043c720 -> automatic index -> complete 52-byte body; fastcall ECX=ctx cache, EDX ignored, three stack args a1/a2/a3 consumed by RET 0xc; key=(a3==-1?a2:(a2&0xffff0000)|a3); miss calls 0059f7c0(ECX=a1,key), caches ctx[0]/ctx[4]; callers 004772f0 etc.; 2225 exact prototype",
+  "entries": [
+    {
+      "entry_va": "0043c720",
+      "symbol": "callee_0043c720",
+      "automatic_index": {
+        "entry_va": "0043c720",
+        "name": "FUN_0043c720",
+        "signature": "undefined FUN_0043c720(void)",
+        "ranges": [
+          [
+            "0043c720",
+            "0043c753"
+          ]
+        ],
+        "body_bytes": 52,
+        "thunk": false,
+        "external": false,
+        "source": "DEFAULT"
+      },
+      "body_ranges": [
+        [
+          "0043c720",
+          "0043c753"
+        ]
+      ],
+      "body_bytes": 52,
+      "body_sha256": "c2240b9e11caa6a00d26c32198c307e5243fcff70cc276ac38dbe131eb2ab927",
+      "instruction_count": 20,
+      "instructions": [
+        {
+          "va": "0043c720",
+          "hex": "8b44240c",
+          "instruction": "mov eax, dword ptr [esp + 0xc]"
+        },
+        {
+          "va": "0043c724",
+          "hex": "56",
+          "instruction": "push esi"
+        },
+        {
+          "va": "0043c725",
+          "hex": "8b74240c",
+          "instruction": "mov esi, dword ptr [esp + 0xc]"
+        },
+        {
+          "va": "0043c729",
+          "hex": "57",
+          "instruction": "push edi"
+        },
+        {
+          "va": "0043c72a",
+          "hex": "83f8ff",
+          "instruction": "cmp eax, -1"
+        },
+        {
+          "va": "0043c72d",
+          "hex": "8bf9",
+          "instruction": "mov edi, ecx"
+        },
+        {
+          "va": "0043c72f",
+          "hex": "7408",
+          "instruction": "je 0x43c739"
+        },
+        {
+          "va": "0043c731",
+          "hex": "81e60000ffff",
+          "instruction": "and esi, 0xffff0000"
+        },
+        {
+          "va": "0043c737",
+          "hex": "0bf0",
+          "instruction": "or esi, eax"
+        },
+        {
+          "va": "0043c739",
+          "hex": "397704",
+          "instruction": "cmp dword ptr [edi + 4], esi"
+        },
+        {
+          "va": "0043c73c",
+          "hex": "740f",
+          "instruction": "je 0x43c74d"
+        },
+        {
+          "va": "0043c73e",
+          "hex": "8b4c240c",
+          "instruction": "mov ecx, dword ptr [esp + 0xc]"
+        },
+        {
+          "va": "0043c742",
+          "hex": "56",
+          "instruction": "push esi"
+        },
+        {
+          "va": "0043c743",
+          "hex": "e878301600",
+          "instruction": "call 0x59f7c0"
+        },
+        {
+          "va": "0043c748",
+          "hex": "8907",
+          "instruction": "mov dword ptr [edi], eax"
+        },
+        {
+          "va": "0043c74a",
+          "hex": "897704",
+          "instruction": "mov dword ptr [edi + 4], esi"
+        },
+        {
+          "va": "0043c74d",
+          "hex": "8b07",
+          "instruction": "mov eax, dword ptr [edi]"
+        },
+        {
+          "va": "0043c74f",
+          "hex": "5f",
+          "instruction": "pop edi"
+        },
+        {
+          "va": "0043c750",
+          "hex": "5e",
+          "instruction": "pop esi"
+        },
+        {
+          "va": "0043c751",
+          "hex": "c20c00",
+          "instruction": "ret 0xc"
+        }
+      ],
+      "relocations": [
+        {
+          "offset": 36,
+          "type": 20,
+          "target": "0059f7c0",
+          "symbol": "entry_lookup_0059f7c0"
+        }
+      ],
+      "exits": [
+        "0043c751"
+      ]
+    }
+  ],
+  "direct_calls": {},
+  "data": []
+}
