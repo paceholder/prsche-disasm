@@ -1,0 +1,24 @@
+### od-0.obj
+009 00000000 UNDEF  notype ()    External     | ?heap_copy_dispatch_005323e0@porsche@@YAXPAXPBXI@Z (void __cdecl porsche::heap_copy_dispatch_005323e0(void *,void const *,unsigned int))
+00A 00000000 UNDEF  notype ()    External     | ?application_context_member_block_0059ecb0@porsche@@YAPAXIII@Z (void * __cdecl porsche::application_context_member_block_0059ecb0(unsigned int,unsigned int,unsigned int))
+00B 00000000 UNDEF  notype ()    External     | ?context_table_release_0059ecd0@porsche@@YAXPAX@Z (void __cdecl porsche::context_table_release_0059ecd0(void *))
+00C 00000000 SECT3  notype ()    External     | ?sink_0059f440@porsche@@YIIPAX0III@Z (unsigned int __fastcall porsche::sink_0059f440(void *,void *,unsigned int,unsigned int,unsigned int))
+00D 00000000 UNDEF  notype       External     | ?data_006afbe0@porsche@@3IA (unsigned int porsche::data_006afbe0)
+00E 00000000 UNDEF  notype       External     | ?data_005e50a4@porsche@@3QBDB (char const * const porsche::data_005e50a4)
+
+### o2-0.obj
+009 00000000 UNDEF  notype ()    External     | ?heap_copy_dispatch_005323e0@porsche@@YAXPAXPBXI@Z (void __cdecl porsche::heap_copy_dispatch_005323e0(void *,void const *,unsigned int))
+00A 00000000 UNDEF  notype ()    External     | ?application_context_member_block_0059ecb0@porsche@@YAPAXIII@Z (void * __cdecl porsche::application_context_member_block_0059ecb0(unsigned int,unsigned int,unsigned int))
+00B 00000000 UNDEF  notype ()    External     | ?context_table_release_0059ecd0@porsche@@YAXPAX@Z (void __cdecl porsche::context_table_release_0059ecd0(void *))
+00C 00000000 SECT3  notype ()    External     | ?sink_0059f440@porsche@@YIIPAX0III@Z (unsigned int __fastcall porsche::sink_0059f440(void *,void *,unsigned int,unsigned int,unsigned int))
+00D 00000000 UNDEF  notype       External     | ?data_006afbe0@porsche@@3IA (unsigned int porsche::data_006afbe0)
+00E 00000000 UNDEF  notype       External     | ?data_005e50a4@porsche@@3QBDB (char const * const porsche::data_005e50a4)
+
+### fixture.obj
+009 00000000 SECT3  notype ()    External     | ?heap_copy_dispatch_005323e0@porsche@@YAXPAXPBXI@Z (void __cdecl porsche::heap_copy_dispatch_005323e0(void *,void const *,unsigned int))
+00C 00000000 SECT4  notype ()    External     | ?application_context_member_block_0059ecb0@porsche@@YAPAXIII@Z (void * __cdecl porsche::application_context_member_block_0059ecb0(unsigned int,unsigned int,unsigned int))
+00F 00000000 SECT5  notype ()    External     | ?context_table_release_0059ecd0@porsche@@YAXPAX@Z (void __cdecl porsche::context_table_release_0059ecd0(void *))
+012 00000000 SECT6  notype       External     | ?data_006afbe0@porsche@@3IA (unsigned int porsche::data_006afbe0)
+015 00000000 SECT7  notype       External     | ?data_005e50a4@porsche@@3QBDB (char const * const porsche::data_005e50a4)
+054 00000000 UNDEF  notype ()    External     | ?sink_0059f440@porsche@@YIIPAX0III@Z (unsigned int __fastcall porsche::sink_0059f440(void *,void *,unsigned int,unsigned int,unsigned int))
+

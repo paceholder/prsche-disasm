@@ -1,0 +1,147 @@
+{
+  "schema": 1,
+  "run": 2254,
+  "module": "Porsche.exe",
+  "sha256": "ddd748fdbe6d2030e31f9257a4e01852749460b6b58560a6b4a8559d3799ff39",
+  "query": "0044bf40 -> automatic index -> complete 47-byte body; fastcall self in ECX, unused EDX, one const void* stack arg, RET 4, returns self; calls sink_0059f2f0 then copies source+0x10/+0x20 to self and zeroes +0x14/+0x1c/+0x28/+0x2c; no x87",
+  "entries": [
+    {
+      "entry_va": "0044bf40",
+      "symbol": "sink_0044bf40",
+      "automatic_index": {
+        "entry_va": "0044bf40",
+        "name": "FUN_0044bf40",
+        "signature": "undefined FUN_0044bf40(void)",
+        "ranges": [
+          [
+            "0044bf40",
+            "0044bf6e"
+          ]
+        ],
+        "body_bytes": 47,
+        "thunk": false,
+        "external": false,
+        "source": "DEFAULT"
+      },
+      "body_ranges": [
+        [
+          "0044bf40",
+          "0044bf6e"
+        ]
+      ],
+      "body_bytes": 47,
+      "body_sha256": "4268d96695a9c19b6e8bb3f590f83906fee1ea33a65b3975d15bd98759774aec",
+      "instruction_count": 19,
+      "instructions": [
+        {
+          "va": "0044bf40",
+          "hex": "56",
+          "instruction": "push esi"
+        },
+        {
+          "va": "0044bf41",
+          "hex": "57",
+          "instruction": "push edi"
+        },
+        {
+          "va": "0044bf42",
+          "hex": "8b7c240c",
+          "instruction": "mov edi, dword ptr [esp + 0xc]"
+        },
+        {
+          "va": "0044bf46",
+          "hex": "8bf1",
+          "instruction": "mov esi, ecx"
+        },
+        {
+          "va": "0044bf48",
+          "hex": "57",
+          "instruction": "push edi"
+        },
+        {
+          "va": "0044bf49",
+          "hex": "e8a2331500",
+          "instruction": "call 0x59f2f0"
+        },
+        {
+          "va": "0044bf4e",
+          "hex": "8b4710",
+          "instruction": "mov eax, dword ptr [edi + 0x10]"
+        },
+        {
+          "va": "0044bf51",
+          "hex": "894610",
+          "instruction": "mov dword ptr [esi + 0x10], eax"
+        },
+        {
+          "va": "0044bf54",
+          "hex": "33c0",
+          "instruction": "xor eax, eax"
+        },
+        {
+          "va": "0044bf56",
+          "hex": "894614",
+          "instruction": "mov dword ptr [esi + 0x14], eax"
+        },
+        {
+          "va": "0044bf59",
+          "hex": "89461c",
+          "instruction": "mov dword ptr [esi + 0x1c], eax"
+        },
+        {
+          "va": "0044bf5c",
+          "hex": "8b4f20",
+          "instruction": "mov ecx, dword ptr [edi + 0x20]"
+        },
+        {
+          "va": "0044bf5f",
+          "hex": "894628",
+          "instruction": "mov dword ptr [esi + 0x28], eax"
+        },
+        {
+          "va": "0044bf62",
+          "hex": "89462c",
+          "instruction": "mov dword ptr [esi + 0x2c], eax"
+        },
+        {
+          "va": "0044bf65",
+          "hex": "894e20",
+          "instruction": "mov dword ptr [esi + 0x20], ecx"
+        },
+        {
+          "va": "0044bf68",
+          "hex": "8bc6",
+          "instruction": "mov eax, esi"
+        },
+        {
+          "va": "0044bf6a",
+          "hex": "5f",
+          "instruction": "pop edi"
+        },
+        {
+          "va": "0044bf6b",
+          "hex": "5e",
+          "instruction": "pop esi"
+        },
+        {
+          "va": "0044bf6c",
+          "hex": "c20400",
+          "instruction": "ret 4"
+        }
+      ],
+      "relocations": [
+        {
+          "offset": 10,
+          "type": 20,
+          "target": "0059f2f0",
+          "symbol": "sink_0059f2f0"
+        }
+      ],
+      "exits": [
+        "0044bf6c"
+      ]
+    }
+  ],
+  "direct_calls": {},
+  "data": []
+}

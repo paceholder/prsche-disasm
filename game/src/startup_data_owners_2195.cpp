@@ -142,6 +142,13 @@ std::int32_t time_dst_bias_005e6168 = -3600;
 std::uint32_t time_init_guard_006aff90 = 0;
 // 0060ca3c zero-initialized .data virtual-tail object pointer cell (Run2249 004275a0).
 void* data_0060ca3c = nullptr;
+// 005e50a4 file-backed .data 8-byte "UData\0\0\0" source tag used by the
+// 0059f2f0/0059f3a0/0059f440 allocation and release helpers (raw PE bytes
+// 55 44 61 74 61 00 00 00; the following .data dword at 005e50ac is 0x437f0000).
+extern const char data_005e50a4[8] = {'U', 'D', 'a', 't', 'a', 0, 0, 0};
+// 006afbe0 zero-initialized .data virtual-tail dword heap selector read by
+// 0059f2f0 (0059f34a), 0059f3a0 (0059f3ec) and 0059f440 (0059f47f).
+std::uint32_t data_006afbe0 = 0;
 
 // 005b46a8 raw PE 4-dword constant table (Run2216 00475e80).
 std::uint32_t vtable_005b46a8[4] = {

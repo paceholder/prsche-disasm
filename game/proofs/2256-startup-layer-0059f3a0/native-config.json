@@ -1,0 +1,297 @@
+{
+  "run": 2256,
+  "experiment": "local/experiments/v2-layer-0059f3a0-2256",
+  "original_pe": "local/game/Porsche.exe",
+  "original_sha256": "ddd748fdbe6d2030e31f9257a4e01852749460b6b58560a6b4a8559d3799ff39",
+  "sources": [
+    "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp"
+  ],
+  "fixture": "game/proofs/2256-startup-layer-0059f3a0/native-fixture.cpp.in",
+  "include_dirs": [
+    "game/proofs/2256-startup-layer-0059f3a0",
+    "iterations/v2/001-original-recovery/source/include"
+  ],
+  "headers": [
+    "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.hpp",
+    "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256_owner.hpp",
+    "iterations/v2/001-original-recovery/source/include/porsche/application_context_base.hpp",
+    "iterations/v2/001-original-recovery/source/include/porsche/context_effects.hpp",
+    "iterations/v2/001-original-recovery/source/include/porsche/heap.hpp"
+  ],
+  "pass_marker": "startup_layer_0059f3a0_2256_original_x86_vs_cpp=PASS cases=",
+  "original_bodies": [
+    {
+      "va": "0059f3a0",
+      "bytes": 122,
+      "sha256": "d329a15375045e56c2a0fc82d9c1fb82ad2552f77cc6ff6808408baf18a1f225",
+      "token": "@BODY_0059F3A0@"
+    }
+  ],
+  "mutations": [
+    {
+      "name": "a4-load-offset",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        mov eax, dword ptr [esp + 0x10]\n",
+      "new": "        mov eax, dword ptr [esp + 0xc]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "a5-load-offset",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        mov ecx, dword ptr [esp + 0x18]\n",
+      "new": "        mov ecx, dword ptr [esp + 0x14]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "select-cmp-zero",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        mov ecx, dword ptr [esp + 0x18]\n        cmp ecx, -1\n",
+      "new": "        mov ecx, dword ptr [esp + 0x18]\n        cmp ecx, 0\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "select-branch-flip",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        cmp ecx, -1\n        je L_0059f3a0_017\n",
+      "new": "        cmp ecx, -1\n        jne L_0059f3a0_017\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "select-mask-narrow",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        and eax, 0xffff0000\n",
+      "new": "        and eax, 0xfffffff0\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "self0-store-offset",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "L_0059f3a0_017:\n        mov dword ptr [esi], eax\n",
+      "new": "L_0059f3a0_017:\n        mov dword ptr [esi + 0x10], eax\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "spill-slot-offset",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        mov dword ptr [esp + 0x14], eax\n",
+      "new": "        mov dword ptr [esp + 0x18], eax\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "spill-slot-a3",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        mov dword ptr [esp + 0x14], eax\n",
+      "new": "        mov dword ptr [esp + 0x10], eax\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "spill-value-self",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        mov dword ptr [esp + 0x14], eax\n",
+      "new": "        mov dword ptr [esp + 0x14], esi\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "flag-cmp-zero",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        xor eax, eax\n        cmp ecx, -1\n",
+      "new": "        xor eax, eax\n        cmp ecx, 0\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "flag-setne-invert",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        setne al\n        and eax, 1\n",
+      "new": "        sete al\n        and eax, 1\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "flag-and-mask-zero",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        setne al\n        and eax, 1\n",
+      "new": "        setne al\n        and eax, 0\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "a2-load-offset",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        mov ecx, dword ptr [esp + 0xc]\n",
+      "new": "        mov ecx, dword ptr [esp + 0x10]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "a3-load-offset",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        mov edx, dword ptr [esp + 0x10]\n",
+      "new": "        mov edx, dword ptr [esp + 0x14]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "self8-store-offset",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        mov dword ptr [esi + 8], edx\n",
+      "new": "        mov dword ptr [esi + 0x10], edx\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "flags-shift-nibble",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        shl ecx, 8\n",
+      "new": "        shl ecx, 4\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "flags-merge-overwrite",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        shl ecx, 8\n        or eax, ecx\n",
+      "new": "        shl ecx, 8\n        mov eax, ecx\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "flags-or-bit3",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        or al, 4\n",
+      "new": "        or al, 8\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "zero-store-offset",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        mov dword ptr [esi + 0xc], 0\n",
+      "new": "        mov dword ptr [esi + 0x10], 0\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "heap-cell-zero",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        mov ecx, dword ptr [data_006afbe0]\n",
+      "new": "        xor ecx, ecx\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "source-tag-cell",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        push offset data_005e50a4\n",
+      "new": "        push offset data_006afbe0\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "alloc-bytes-shift",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        shr eax, 8\n",
+      "new": "        shr eax, 4\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "alloc-call-skip",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        call application_context_member_block_0059ecb0\n",
+      "new": "        nop\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "copy-flags-load-offset",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        mov edx, dword ptr [esi + 4]\n        mov ecx, dword ptr [esp + 0x14]\n",
+      "new": "        mov edx, dword ptr [esi + 8]\n        mov ecx, dword ptr [esp + 0x14]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "copy-length-shift",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        shr edx, 8\n",
+      "new": "        shr edx, 4\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "copy-source-load-offset",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        mov ecx, dword ptr [esp + 0x14]\n",
+      "new": "        mov ecx, dword ptr [esp + 0x18]\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "copy-length-zero-push",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        shr edx, 8\n        push edx\n",
+      "new": "        shr edx, 8\n        push 0\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "copy-source-push-zero",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        shr edx, 8\n        push edx\n        push ecx\n",
+      "new": "        shr edx, 8\n        push edx\n        push 0\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "copy-dst-push-source",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        push edx\n        push ecx\n        push eax\n        mov dword ptr [esi + 0xc], eax\n",
+      "new": "        push edx\n        push ecx\n        push ecx\n        mov dword ptr [esi + 0xc], eax\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "selfc-store-offset",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        push ecx\n        push eax\n        mov dword ptr [esi + 0xc], eax\n",
+      "new": "        push ecx\n        push eax\n        mov dword ptr [esi + 0x10], eax\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "copy-call-skip",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        call heap_copy_dispatch_005323e0\n",
+      "new": "        nop\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "return-zero",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        add esp, 0x18\n        mov eax, esi\n",
+      "new": "        add esp, 0x18\n        mov eax, 0\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    },
+    {
+      "name": "ret14-to-ret10",
+      "source": "game/proofs/2256-startup-layer-0059f3a0/startup_layer_0059f3a0_2256.cpp",
+      "old": "        ret 0x14\n",
+      "new": "        ret 0x10\n",
+      "expected_exit": 10,
+      "failure_marker": "divergence"
+    }
+  ],
+  "timeout_seconds": 600
+}

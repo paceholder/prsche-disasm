@@ -1,0 +1,311 @@
+{
+  "schema": 1,
+  "run": 2257,
+  "module": "Porsche.exe",
+  "sha256": "ddd748fdbe6d2030e31f9257a4e01852749460b6b58560a6b4a8559d3799ff39",
+  "query": "0059f440 -> automatic index -> complete 127-byte body; fastcall self in ECX, unused EDX, three stack args, RET 0xc, returns final flags; compares old bytelen with a2, optionally releases old pointer via 0059ecd0 when old bit2 set and ptr nonzero, allocates via 0059ecb0/006afbe0/005e50a4, copies via 005323e0, stores a3 at self+8 and flags; no x87",
+  "entries": [
+    {
+      "entry_va": "0059f440",
+      "symbol": "sink_0059f440",
+      "automatic_index": {
+        "entry_va": "0059f440",
+        "name": "FUN_0059f440",
+        "signature": "undefined FUN_0059f440(void)",
+        "ranges": [
+          [
+            "0059f440",
+            "0059f4be"
+          ]
+        ],
+        "body_bytes": 127,
+        "thunk": false,
+        "external": false,
+        "source": "DEFAULT"
+      },
+      "body_ranges": [
+        [
+          "0059f440",
+          "0059f4be"
+        ]
+      ],
+      "body_bytes": 127,
+      "body_sha256": "4649b832342ff7709875cb34b9ab5f0e94596d1831e49bbf81875770952b4f26",
+      "instruction_count": 47,
+      "instructions": [
+        {
+          "va": "0059f440",
+          "hex": "56",
+          "instruction": "push esi"
+        },
+        {
+          "va": "0059f441",
+          "hex": "8bf1",
+          "instruction": "mov esi, ecx"
+        },
+        {
+          "va": "0059f443",
+          "hex": "57",
+          "instruction": "push edi"
+        },
+        {
+          "va": "0059f444",
+          "hex": "8b7c2410",
+          "instruction": "mov edi, dword ptr [esp + 0x10]"
+        },
+        {
+          "va": "0059f448",
+          "hex": "8b4e04",
+          "instruction": "mov ecx, dword ptr [esi + 4]"
+        },
+        {
+          "va": "0059f44b",
+          "hex": "8bc1",
+          "instruction": "mov eax, ecx"
+        },
+        {
+          "va": "0059f44d",
+          "hex": "c1e808",
+          "instruction": "shr eax, 8"
+        },
+        {
+          "va": "0059f450",
+          "hex": "3bc7",
+          "instruction": "cmp eax, edi"
+        },
+        {
+          "va": "0059f452",
+          "hex": "7209",
+          "instruction": "jb 0x59f45d"
+        },
+        {
+          "va": "0059f454",
+          "hex": "2bc7",
+          "instruction": "sub eax, edi"
+        },
+        {
+          "va": "0059f456",
+          "hex": "3d00010000",
+          "instruction": "cmp eax, 0x100"
+        },
+        {
+          "va": "0059f45b",
+          "hex": "7634",
+          "instruction": "jbe 0x59f491"
+        },
+        {
+          "va": "0059f45d",
+          "hex": "f6c104",
+          "instruction": "test cl, 4"
+        },
+        {
+          "va": "0059f460",
+          "hex": "7410",
+          "instruction": "je 0x59f472"
+        },
+        {
+          "va": "0059f462",
+          "hex": "8b460c",
+          "instruction": "mov eax, dword ptr [esi + 0xc]"
+        },
+        {
+          "va": "0059f465",
+          "hex": "85c0",
+          "instruction": "test eax, eax"
+        },
+        {
+          "va": "0059f467",
+          "hex": "7409",
+          "instruction": "je 0x59f472"
+        },
+        {
+          "va": "0059f469",
+          "hex": "50",
+          "instruction": "push eax"
+        },
+        {
+          "va": "0059f46a",
+          "hex": "e861f8ffff",
+          "instruction": "call 0x59ecd0"
+        },
+        {
+          "va": "0059f46f",
+          "hex": "83c404",
+          "instruction": "add esp, 4"
+        },
+        {
+          "va": "0059f472",
+          "hex": "8b4604",
+          "instruction": "mov eax, dword ptr [esi + 4]"
+        },
+        {
+          "va": "0059f475",
+          "hex": "68a4505e00",
+          "instruction": "push 0x5e50a4"
+        },
+        {
+          "va": "0059f47a",
+          "hex": "0c04",
+          "instruction": "or al, 4"
+        },
+        {
+          "va": "0059f47c",
+          "hex": "894604",
+          "instruction": "mov dword ptr [esi + 4], eax"
+        },
+        {
+          "va": "0059f47f",
+          "hex": "a1e0fb6a00",
+          "instruction": "mov eax, dword ptr [0x6afbe0]"
+        },
+        {
+          "va": "0059f484",
+          "hex": "50",
+          "instruction": "push eax"
+        },
+        {
+          "va": "0059f485",
+          "hex": "57",
+          "instruction": "push edi"
+        },
+        {
+          "va": "0059f486",
+          "hex": "e825f8ffff",
+          "instruction": "call 0x59ecb0"
+        },
+        {
+          "va": "0059f48b",
+          "hex": "83c40c",
+          "instruction": "add esp, 0xc"
+        },
+        {
+          "va": "0059f48e",
+          "hex": "89460c",
+          "instruction": "mov dword ptr [esi + 0xc], eax"
+        },
+        {
+          "va": "0059f491",
+          "hex": "8b4c240c",
+          "instruction": "mov ecx, dword ptr [esp + 0xc]"
+        },
+        {
+          "va": "0059f495",
+          "hex": "8b560c",
+          "instruction": "mov edx, dword ptr [esi + 0xc]"
+        },
+        {
+          "va": "0059f498",
+          "hex": "57",
+          "instruction": "push edi"
+        },
+        {
+          "va": "0059f499",
+          "hex": "51",
+          "instruction": "push ecx"
+        },
+        {
+          "va": "0059f49a",
+          "hex": "52",
+          "instruction": "push edx"
+        },
+        {
+          "va": "0059f49b",
+          "hex": "e8402ff9ff",
+          "instruction": "call 0x5323e0"
+        },
+        {
+          "va": "0059f4a0",
+          "hex": "8b4604",
+          "instruction": "mov eax, dword ptr [esi + 4]"
+        },
+        {
+          "va": "0059f4a3",
+          "hex": "8b4c2420",
+          "instruction": "mov ecx, dword ptr [esp + 0x20]"
+        },
+        {
+          "va": "0059f4a7",
+          "hex": "25ff000000",
+          "instruction": "and eax, 0xff"
+        },
+        {
+          "va": "0059f4ac",
+          "hex": "83c40c",
+          "instruction": "add esp, 0xc"
+        },
+        {
+          "va": "0059f4af",
+          "hex": "c1e708",
+          "instruction": "shl edi, 8"
+        },
+        {
+          "va": "0059f4b2",
+          "hex": "0bc7",
+          "instruction": "or eax, edi"
+        },
+        {
+          "va": "0059f4b4",
+          "hex": "894e08",
+          "instruction": "mov dword ptr [esi + 8], ecx"
+        },
+        {
+          "va": "0059f4b7",
+          "hex": "894604",
+          "instruction": "mov dword ptr [esi + 4], eax"
+        },
+        {
+          "va": "0059f4ba",
+          "hex": "5f",
+          "instruction": "pop edi"
+        },
+        {
+          "va": "0059f4bb",
+          "hex": "5e",
+          "instruction": "pop esi"
+        },
+        {
+          "va": "0059f4bc",
+          "hex": "c20c00",
+          "instruction": "ret 0xc"
+        }
+      ],
+      "relocations": [
+        {
+          "offset": 43,
+          "type": 20,
+          "target": "0059ecd0",
+          "symbol": "context_table_release_0059ecd0"
+        },
+        {
+          "offset": 54,
+          "type": 6,
+          "target": "005e50a4",
+          "symbol": "data_005e50a4"
+        },
+        {
+          "offset": 64,
+          "type": 6,
+          "target": "006afbe0",
+          "symbol": "data_006afbe0"
+        },
+        {
+          "offset": 71,
+          "type": 20,
+          "target": "0059ecb0",
+          "symbol": "application_context_member_block_0059ecb0"
+        },
+        {
+          "offset": 92,
+          "type": 20,
+          "target": "005323e0",
+          "symbol": "heap_copy_dispatch_005323e0"
+        }
+      ],
+      "exits": [
+        "0059f4bc"
+      ]
+    }
+  ],
+  "direct_calls": {},
+  "data": []
+}
