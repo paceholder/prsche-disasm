@@ -30,6 +30,16 @@ float data_005bb894 = 0x1.1df45cp-7f;
 // 005b3e64 = 0x3649539c (exposed by Run2193 0045a720).
 float data_005b3e64 = 0x1.92a738p-19f;
 
+// Run2260 0045ccf0 float constants (raw PE floats).
+float data_005b2418 = 0.03999999910593033f;
+float data_005b3ecc = 0.33000001311302185f;
+float data_005b2520 = 0.6600000262260437f;
+float data_005cf0b0 = 0.03333333507180214f;
+
+// Run2260 00471180/0053a540 float constants (raw PE floats).
+float data_005bb898 = -0.000009999999747378752f;
+float data_005bb89c = 0.000009999999747378752f;
+
 // 005ded08 = 8-dword transfer table (Run2191 005400b0; raw PE dwords).
 std::uint32_t render_shape_transfer_table_005ded08[8] = {
     0x0053fe20, 0x0053ff30, 0x0053ff70, 0x0053ffb0,
