@@ -50,6 +50,14 @@ float data_005b26f0 = 60.0f;
 float data_005b3ed0 = 65535.0f;
 float data_005b253c = 1.52587890625e-05f;
 
+// Run2268 math tau constant (2*pi, raw PE double at 0x5bb2c0).
+double data_005bb2c0 = 6.283185307179586;
+
+// Run2268 004a8340 BSS data cells (zero-initialized).
+std::uint32_t sim_audio_word_00656494 = 0;
+std::uint32_t sim_audio_word_00656498 = 0;
+std::uint32_t sim_audio_word_00656834 = 0;
+
 // 005de910..005de924 = 6-dword counter state (file-backed .data).
 std::uint32_t data_005de910 = 0xf22d0e56u;
 std::uint32_t data_005de914 = 0x883126e9u;
@@ -57,6 +65,11 @@ std::uint32_t data_005de918 = 0xc624dd2fu;
 std::uint32_t data_005de91c = 0x0702c49cu;
 std::uint32_t data_005de920 = 0x9e353f7du;
 std::uint32_t data_005de924 = 0x6fdf3b64u;
+
+// Run2268 004a8340 BSS data cells (zero-initialized, already in file as sim_audio_word).
+std::uint32_t sim_audio_word_00656494 = 0;
+std::uint32_t sim_audio_word_00656498 = 0;
+std::uint32_t sim_audio_word_00656834 = 0;
 
 // 005ded08 = 8-dword transfer table (Run2191 005400b0; raw PE dwords).
 std::uint32_t render_shape_transfer_table_005ded08[8] = {
