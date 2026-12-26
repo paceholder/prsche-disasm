@@ -1,0 +1,18 @@
+﻿### od-0.obj
+009 00000000 UNDEF  notype ()    External     | ?heap_enter_005322b0@porsche@@YAXPAX@Z (void __cdecl porsche::heap_enter_005322b0(void *))
+00A 00000000 UNDEF  notype ()    External     | ?heap_leave_005322c0@porsche@@YAXPAX@Z (void __cdecl porsche::heap_leave_005322c0(void *))
+00B 00000000 UNDEF  notype ()    External     | ?application_context_new_head_0059eeb0@porsche@@YAXII@Z (void __cdecl porsche::application_context_new_head_0059eeb0(unsigned int,unsigned int))
+00C 00000000 SECT3  notype ()    External     | ?sink_0050df80@porsche@@YIPAXPAX0@Z (void * __fastcall porsche::sink_0050df80(void *,void *))
+00D 00000000 UNDEF  notype       External     | ?heap_manager_005e4fe8@porsche@@3PAXA (void * porsche::heap_manager_005e4fe8)
+### o2-0.obj
+009 00000000 UNDEF  notype ()    External     | ?heap_enter_005322b0@porsche@@YAXPAX@Z (void __cdecl porsche::heap_enter_005322b0(void *))
+00A 00000000 UNDEF  notype ()    External     | ?heap_leave_005322c0@porsche@@YAXPAX@Z (void __cdecl porsche::heap_leave_005322c0(void *))
+00B 00000000 UNDEF  notype ()    External     | ?application_context_new_head_0059eeb0@porsche@@YAXII@Z (void __cdecl porsche::application_context_new_head_0059eeb0(unsigned int,unsigned int))
+00C 00000000 SECT3  notype ()    External     | ?sink_0050df80@porsche@@YIPAXPAX0@Z (void * __fastcall porsche::sink_0050df80(void *,void *))
+00D 00000000 UNDEF  notype       External     | ?heap_manager_005e4fe8@porsche@@3PAXA (void * porsche::heap_manager_005e4fe8)
+### fixture.obj
+009 00000000 SECT3  notype       External     | ?heap_manager_005e4fe8@porsche@@3PAXA (void * porsche::heap_manager_005e4fe8)
+05A 00000000 SECT9  notype ()    External     | ?heap_enter_005322b0@porsche@@YAXPAX@Z (void __cdecl porsche::heap_enter_005322b0(void *))
+05B 00000000 SECTA  notype ()    External     | ?heap_leave_005322c0@porsche@@YAXPAX@Z (void __cdecl porsche::heap_leave_005322c0(void *))
+05C 00000000 SECT6  notype ()    External     | ?application_context_new_head_0059eeb0@porsche@@YAXII@Z (void __cdecl porsche::application_context_new_head_0059eeb0(unsigned int,unsigned int))
+05D 00000000 UNDEF  notype ()    External     | ?sink_0050df80@porsche@@YIPAXPAX0@Z (void * __fastcall porsche::sink_0050df80(void *,void *))

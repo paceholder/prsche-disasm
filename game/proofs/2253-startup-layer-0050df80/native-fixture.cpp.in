@@ -1,0 +1,358 @@
+// One 117-byte body at 0050df80 versus the original PE bytes.
+// Original: void* __fastcall sink_0050df80(void* self, void* unused_edx).
+// ECX=self, EDX ignored, plain RET (no stack arguments), EAX returns self.
+// The body reads the global heap-manager pointer at 005e4fe8, locks
+// manager+0x28 via 005322b0, ensures the kind=3 free-list head at
+// manager+0x28+0x18 (=manager+0x40) exists by calling 0059eeb0(3,0), pops
+// that head block (next pointer at block+4), leaves via 005322c0, stores the
+// popped block in [self], zero in [self+4], and byte [esp+0x13] (the top byte
+// of the entry push-ECX slot, i.e. bits 24..31 of self) in [self+8], then
+// links the block as a self-linked empty node ([block]=0, [block+4]=0,
+// [block+8]=block, [block+0xc]=block). All three callees are logging endpoint
+// stubs; the refill stub writes a valid kind=3 head so the body can pop it.
+// The fixture fills a non-periodic arena, resets the global manager pointer
+// and ordered stub log between original and C++ invocations, uses a
+// VirtualAlloc page across a 16 MiB boundary so some scenarios exercise a
+// nonzero self high byte, patches the raw absolute data operand and all three
+// raw call sites by raw identity, and compares the whole arena, the 0x50-byte
+// self region, global manager, ordered log with arguments, EAX/ECX/EDX, x87
+// control/status/top, both live 80-bit registers, stack balance and
+// nonvolatile registers across 20 scenarios and four x87 control words.
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include "startup_layer_0050df80_2253.hpp"
+
+using U = std::uint32_t;
+using B = std::uint8_t;
+using US = unsigned short;
+
+alignas(16) static B arena[0x10000];
+static B saved_arena[sizeof arena];
+static B* hi_boundary;
+static B saved_self[0x50];
+static U scenario, cases, test_cw, target, log_count;
+static U log_words[512];
+static U g_self, g_edx, g_in_eax;
+static U enter_calls, leave_calls, refill_calls;
+static B* g_self_ptr;
+static U self_in_hi;
+
+static U A(const void* p) {
+    return static_cast<U>(reinterpret_cast<std::uintptr_t>(p));
+}
+static U rd32(const void* p) {
+    U v;
+    std::memcpy(&v, p, 4);
+    return v;
+}
+static void wr32(void* p, U v) {
+    std::memcpy(p, &v, 4);
+}
+static bool in_arena(const void* p) {
+    const B* b = static_cast<const B*>(p);
+    return b >= arena && b < arena + sizeof arena;
+}
+static U off(const void* p) {
+    if (!p) return 0xffffffffu;
+    if (in_arena(p)) return static_cast<U>(static_cast<const B*>(p) - arena);
+    return 0xeeeeeeeeu;
+}
+static void word(U v) {
+    if (log_count < 512u) log_words[log_count] = v;
+    ++log_count;
+}
+static void require(bool ok, const char* why) {
+    if (!ok) {
+        std::printf("divergence %s case=%u scenario=%u\n", why, cases, scenario);
+        std::fflush(stdout);
+        ExitProcess(10);
+    }
+}
+static LONG WINAPI fault_report(EXCEPTION_POINTERS* info) {
+    std::printf("fault at %08x code=%08x case=%u scenario=%u\n",
+        A(reinterpret_cast<const void*>(info->ExceptionRecord->ExceptionAddress)),
+        info->ExceptionRecord->ExceptionCode, cases, scenario);
+    std::fflush(stdout);
+    ExitProcess(11);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+namespace porsche {
+void* heap_manager_005e4fe8 = nullptr;
+
+void __cdecl heap_enter_005322b0(void* lock) {
+    word(0x005322b0u);
+    word(off(lock));
+    ++enter_calls;
+}
+
+void __cdecl heap_leave_005322c0(void* lock) {
+    word(0x005322c0u);
+    word(off(lock));
+    ++leave_calls;
+}
+
+void __cdecl application_context_new_head_0059eeb0(U kind, U mode) {
+    word(0x0059eeb0u);
+    word(kind);
+    word(mode);
+    ++refill_calls;
+    B* manager = static_cast<B*>(heap_manager_005e4fe8);
+    require(manager != nullptr && in_arena(manager), "refill manager");
+    const U node_off = 0x3000u + (scenario % 3u) * 0x40u;
+    B* node = arena + node_off;
+    const U next = (scenario & 4u)
+        ? A(arena + 0x3400u + (scenario % 4u) * 0x10u) : 0u;
+    wr32(node + 0, 0x99990000u + scenario);
+    wr32(node + 4, next);
+    wr32(node + 8, 0u);
+    wr32(manager + 0x40, A(node));
+    word(node_off);
+    word(next ? off(reinterpret_cast<const void*>(
+        static_cast<std::uintptr_t>(next))) : 0xffffffffu);
+}
+}
+
+struct R {
+    US cw, sw, top;
+    U before, after, eax, ecx, edx;
+    U ebx0, ebx1, esi0, esi1, edi0, edi1, ebp0, ebp1;
+    U logn;
+    U logs[512];
+    B live0[10], live1[10];
+};
+static R gr;
+
+static void invoke(void* f) {
+    gr = R{};
+    target = A(f);
+    log_count = 0u;
+    std::memset(log_words, 0, sizeof log_words);
+    __asm {
+        fninit
+        fldcw test_cw
+        fld1
+        fldpi
+        mov gr.before, esp
+        mov gr.ebx0, ebx
+        mov gr.esi0, esi
+        mov gr.edi0, edi
+        mov gr.ebp0, ebp
+        cld
+        mov ecx, dword ptr [g_self]
+        mov edx, dword ptr [g_edx]
+        mov eax, dword ptr [g_in_eax]
+        call dword ptr [target]
+        mov gr.eax, eax
+        mov gr.ecx, ecx
+        mov gr.edx, edx
+        mov gr.after, esp
+        mov gr.ebx1, ebx
+        mov gr.esi1, esi
+        mov gr.edi1, edi
+        mov gr.ebp1, ebp
+        fnstcw gr.cw
+        fnstsw gr.sw
+        xor eax, eax
+        fnstsw ax
+        and eax, 0x3800
+        shr eax, 11
+        mov gr.top, ax
+        fstp tbyte ptr gr.live0
+        fstp tbyte ptr gr.live1
+    }
+    __asm fnclex
+    gr.logn = log_count;
+    std::memcpy(gr.logs, log_words, sizeof log_words);
+    require(gr.before == gr.after, "stack balance");
+    require(gr.ebx0 == gr.ebx1 && gr.esi0 == gr.esi1 &&
+            gr.edi0 == gr.edi1 && gr.ebp0 == gr.ebp1,
+            "nonvolatile registers");
+}
+
+static void fill_region(B* dst, U bytes, U seed) {
+    U s = seed;
+    for (U i = 0; i < bytes; ++i) {
+        s = s * 1664525u + 1013904223u;
+        dst[i] = static_cast<B>(s >> 16);
+    }
+}
+
+static void init() {
+    fill_region(arena, static_cast<U>(sizeof arena),
+        0x0050df80u ^ ((scenario + 1u) * 0x9e3779b9u) ^
+        (test_cw * 0x45d9f3bu));
+    const U manager_off = 0x6000u + (scenario % 4u) * 0x100u;
+    const U lock1_off = 0x100u + (scenario % 5u) * 0x10u;
+    const U lock2_off = 0x200u + (scenario % 5u) * 0x10u;
+    const U lock3_off = 0x300u + (scenario % 5u) * 0x10u;
+    const U head_off = 0x2000u + (scenario % 6u) * 0x40u;
+    const U next_off = 0x2800u + (scenario % 5u) * 0x10u;
+    const U fake_head_off = 0x4000u + (scenario % 3u) * 0x40u;
+    const U fake_next_off = 0x4800u + (scenario % 4u) * 0x10u;
+    const U alt_head_off = 0x4400u + (scenario % 4u) * 0x40u;
+    const U alt_next_off = 0x2c00u + (scenario % 4u) * 0x10u;
+    const U fake_mgr_head_off = 0x4c00u + (scenario % 4u) * 0x40u;
+    B* manager = arena + manager_off;
+
+    // Lock fields and nearby probe cells are all valid arena pointers so
+    // shifted-offset control mutants remain readable and diverge on data.
+    wr32(manager + 0x24, A(arena + lock3_off));
+    wr32(manager + 0x28, A(arena + lock1_off));
+    wr32(manager + 0x2c, A(arena + lock2_off));
+    wr32(manager + 0x30, A(arena + lock3_off));
+
+    // Manager+0x3c fake head for the pop-source offset mutant.
+    B* fhead = arena + fake_head_off;
+    wr32(fhead + 0, 0x33330000u + scenario);
+    wr32(fhead + 4, A(arena + fake_next_off));
+    wr32(fhead + 8, 0u);
+    wr32(manager + 0x3c, A(fhead));
+
+    // Manager+0x44 alternate head for the state-base offset mutant.
+    B* ahead = arena + alt_head_off;
+    wr32(ahead + 0, 0x44440000u + scenario);
+    wr32(ahead + 4, (scenario & 2u) ? A(arena + alt_next_off) : 0u);
+    wr32(ahead + 8, 0u);
+    wr32(manager + 0x44, A(ahead));
+
+    const bool use_refill = (scenario % 5u) == 2u;
+    if (!use_refill) {
+        B* node = arena + head_off;
+        wr32(node + 0, 0x55550000u + scenario);
+        wr32(node + 4, (scenario & 1u) ? A(arena + next_off) : 0u);
+        wr32(node + 8, 0u);
+        wr32(manager + 0x40, A(node));
+    } else {
+        wr32(manager + 0x40, 0u);
+    }
+
+    // Self is in the VirtualAlloc page across a 16 MiB boundary for some
+    // scenarios (nonzero high byte exercised by the saved-ECX byte read).
+    B* self;
+    self_in_hi = (scenario % 3u) == 0u ? 1u : 0u;
+    if (self_in_hi) {
+        self = hi_boundary + 0x100u + (scenario % 4u) * 0x10u;
+        fill_region(self, 0x50u,
+            0x11e30000u ^ ((scenario + 3u) * 0x85ebca6bu) ^
+            (test_cw * 0x27d4eb2du));
+    } else {
+        self = arena + 0x1000u + (scenario % 10u) * 0x28u;
+    }
+    // Fake manager layout at self (for a global-manager load mutant).
+    wr32(self + 0x24, A(arena + lock3_off));
+    wr32(self + 0x28, A(arena + lock2_off));
+    wr32(self + 0x2c, A(arena + lock3_off));
+    B* fmhead = arena + fake_mgr_head_off;
+    wr32(fmhead + 0, 0x66660000u + scenario);
+    wr32(fmhead + 4, 0u);
+    wr32(fmhead + 8, 0u);
+    wr32(self + 0x3c, A(fmhead));
+    wr32(self + 0x40, A(fmhead));
+    wr32(self + 0x44, A(fmhead));
+    g_self_ptr = self;
+    g_self = A(self);
+    g_edx = 0x5d5d0000u ^ (scenario * 0x01000101u) ^ (test_cw << 5);
+    g_in_eax = 0x7c7c0000u ^ (scenario * 0x01000101u) ^ (test_cw << 3);
+    porsche::heap_manager_005e4fe8 = manager;
+    enter_calls = leave_calls = refill_calls = 0u;
+    log_count = 0u;
+    std::memset(log_words, 0, sizeof log_words);
+}
+
+static void run(void* original, void* cpp) {
+    ++cases;
+    init();
+    invoke(original);
+    R a = gr;
+    const U a_enter = enter_calls, a_leave = leave_calls,
+        a_refill = refill_calls;
+    std::memcpy(saved_arena, arena, sizeof arena);
+    std::memcpy(saved_self, g_self_ptr, sizeof saved_self);
+    const U saved_mgr = A(porsche::heap_manager_005e4fe8);
+    init();
+    invoke(cpp);
+    R b = gr;
+    require(!std::memcmp(saved_arena, arena, sizeof arena), "whole arena");
+    require(!std::memcmp(saved_self, g_self_ptr, sizeof saved_self),
+            "self 0x50-byte region");
+    require(saved_mgr == A(porsche::heap_manager_005e4fe8),
+            "global manager");
+    require(a_enter == enter_calls && a_leave == leave_calls &&
+            a_refill == refill_calls, "stub counters");
+    require(a.logn == b.logn && a.logn <= 512u &&
+            !std::memcmp(a.logs, b.logs, sizeof a.logs),
+            "ordered log and arguments");
+    require(a.eax == b.eax && a.ecx == b.ecx && a.edx == b.edx,
+            "return and scratch registers");
+    require(a.cw == b.cw && (a.sw & 0x383fu) == (b.sw & 0x383fu) &&
+            a.top == b.top, "x87 control/status/top");
+    require(!std::memcmp(a.live0, b.live0, 10) &&
+            !std::memcmp(a.live1, b.live1, 10), "x87 live80");
+    require(a.before == b.before && a.after == b.after, "entry stack");
+}
+
+static void patch_data(B* p, U offset, U expected, void* to) {
+    require(rd32(p + offset) == expected, "raw data identity");
+    wr32(p + offset, A(to));
+}
+static void patch_call(B* p, U base, U opcode_offset, U expected, void* to) {
+    require(p[opcode_offset] == 0xe8u, "raw call opcode");
+    U disp;
+    std::memcpy(&disp, p + opcode_offset + 1, 4);
+    require(base + opcode_offset + 5 + disp == expected,
+            "raw call identity");
+    U rel = A(to) - (A(p) + opcode_offset + 5);
+    std::memcpy(p + opcode_offset + 1, &rel, 4);
+}
+
+int main() {
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    SetUnhandledExceptionFilter(fault_report);
+    static B original[] = { @BODY_0050DF80@ };
+    B* pages = static_cast<B*>(VirtualAlloc(nullptr, 0x1000,
+        MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+    require(pages != nullptr, "code VirtualAlloc");
+    B* reserve = static_cast<B*>(VirtualAlloc(nullptr, 0x1100000,
+        MEM_RESERVE, PAGE_NOACCESS));
+    require(reserve != nullptr, "hi reserve VirtualAlloc");
+    const std::uintptr_t bnd =
+        (reinterpret_cast<std::uintptr_t>(reserve) + 0xFFFFFFu) &
+        ~static_cast<std::uintptr_t>(0xFFFFFFu);
+    hi_boundary = reinterpret_cast<B*>(bnd);
+    require(VirtualAlloc(hi_boundary, 0x1000, MEM_COMMIT,
+            PAGE_READWRITE) != nullptr, "hi page commit");
+    require((A(hi_boundary) >> 24) != 0u, "nonzero hi byte");
+
+    std::memcpy(pages, original, sizeof original);
+    patch_data(pages, 0x0du, 0x005e4fe8u,
+        reinterpret_cast<void*>(&porsche::heap_manager_005e4fe8));
+    patch_call(pages, 0x0050df80u, 0x18u, 0x005322b0u,
+        reinterpret_cast<void*>(&porsche::heap_enter_005322b0));
+    patch_call(pages, 0x0050df80u, 0x2bu, 0x0059eeb0u,
+        reinterpret_cast<void*>(&porsche::application_context_new_head_0059eeb0));
+    patch_call(pages, 0x0050df80u, 0x3fu, 0x005322c0u,
+        reinterpret_cast<void*>(&porsche::heap_leave_005322c0));
+    require(FlushInstructionCache(GetCurrentProcess(), pages,
+            sizeof original) != 0, "cache flush");
+    void* original_entry = pages;
+    void* cpp_entry = reinterpret_cast<void*>(&porsche::sink_0050df80);
+    unsigned short saved_cw;
+    __asm fnstcw saved_cw
+    const US modes[] = {0x037f, 0x007f, 0x027f, 0x0b7f};
+    for (U m = 0; m < 4u; ++m) {
+        test_cw = modes[m];
+        for (scenario = 0; scenario < 20u; ++scenario)
+            run(original_entry, cpp_entry);
+    }
+    __asm { fnclex
+        fldcw saved_cw }
+    VirtualFree(reserve, 0, MEM_RELEASE);
+    VirtualFree(pages, 0, MEM_RELEASE);
+    std::printf("startup_layer_0050df80_2253_original_x86_vs_cpp=PASS cases=%u\n",
+        cases);
+    return 0;
+}
